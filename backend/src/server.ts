@@ -4,7 +4,7 @@ import Fastify from 'fastify'
 import { currentUser, requireRole } from './auth.js'
 import { config } from './config.js'
 import { cleanTitle, extractPdfPages, isPdf, PDF_BUCKET, storagePath } from './pdf.js'
-import { supabase } from './supabase.js'
+import { supabase, supabaseAuth } from './supabase.js'
 
 const app = Fastify({ logger: true, bodyLimit: config.pdfMaxBytes })
 
@@ -75,7 +75,7 @@ app.post('/api/login', async (request, reply) => {
     if (authError || !authUser.user?.email) return reply.code(401).send({ detail: 'Invalid username or password' })
     email = authUser.user.email
   }
-  const { data, error } = await supabase.auth.signInWithPassword({ email, password: body.password })
+  const { data, error } = await supabaseAuth.auth.signInWithPassword({ email, password: body.password })
   if (error || !data.user) return reply.code(401).send({ detail: 'Invalid username or password' })
   const { data: profile, error: profileError } = await supabase.from('profiles').select('api_id, role, username').eq('id', data.user.id).maybeSingle()
   if (profileError || !profile) return reply.code(401).send({ detail: 'User profile is not configured' })
