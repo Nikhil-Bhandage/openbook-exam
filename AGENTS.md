@@ -7,7 +7,7 @@ Start with the [product spec](docs/product-spec.md), [architecture](docs/archite
 - Work only in the authorized [PKgamerzop/openbook-exam repository](https://github.com/PKgamerzop/openbook-exam). Use GitHub issues to identify engineering tasks and link changes to the relevant issue, phase, and product requirement IDs.
 - Create a feature branch for each change and target `main` with a pull request. Never push directly to `main`.
 - Test the change and review the diff before creating or updating a pull request. Mark tasks and milestones complete only after verifying their acceptance criteria and recording the evidence.
-- Use React with TypeScript, FastAPI, PostgreSQL, and PDF.js. Keep code organized by feature within the modular monolith. Reuse existing logic where it fits and add dependencies or abstractions for a concrete need.
+- Use React with TypeScript for the frontend and Node.js with TypeScript, Fastify, and Supabase (Postgres/Auth/Storage) for the backend. Keep code organized by feature. Reuse existing logic where it fits and add dependencies or abstractions for a concrete need.
 - Keep database schema changes in reviewed migrations. For changes to existing data, document compatibility, recovery, and any backfill. Keep API validation and authorization in the backend.
 - Keep versioned requirements and architecture in the repository. Record important architecture decisions and milestone summaries in the [Notion Project HQ](docs/project-links.md), with links to the corresponding GitHub issues or pull requests.
 

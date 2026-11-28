@@ -1,20 +1,11 @@
 # Development roadmap
 
-GitHub holds versioned requirements and technical decisions. GitHub issues track implementation and link to product requirement IDs. Notion holds milestones and review notes with links back to GitHub. Codex works in small reviewable changes with the checks described in [AGENTS.md](../AGENTS.md).
+The current implementation uses a React frontend, a Node.js/TypeScript API, and Supabase Auth, Postgres, and private Storage. The Python API and Docker deployment described in older phase notes have been removed; use the root [README](../README.md), [architecture](architecture.md), and [deployment guide](deployment.md) for current instructions.
 
-| Phase | Deliverable | Exit gate |
+| Workstream | Current state | Next verification gate |
 | --- | --- | --- |
-| 1. Foundation and Environment | Reviewed scope, React and FastAPI skeleton, local PostgreSQL, CI, and an isolated synthetic PDF experiment. | Review the [execution plan](phase-1-plan.md), reproduce the Windows setup, and record CI and PDF findings. |
-| 2. Core Examination System | MCQ authoring, scheduling, rules, assignments, topic tags, and frozen grading keys (L01, L02, L04, S01). | Verify authorization, schedule enforcement, and the opening-time freeze. Confirm the institutional sign-in approach. |
-| 3. Reference Management | PDF upload, indexing, permitted reference selection, and page-level search (L02, L03, S03). | Verify access isolation, page mapping, and processing failures on representative files. |
-| 4. Student Examination Workspace | Side-by-side workspace, bookmarks and pins, scratchpad, calculator, question status, and timed submission (S02, S04–S07). | Reproduce a timed attempt, recovery after refresh, and the expected result under concurrent saves and submission. |
-| 5. AI Assistance and Evaluation | Automatic MCQ grading, feedback release, analytics, and optional lecturer AI assistance (L05–L07, S08). | Verify deterministic scores, release visibility, and manually reviewed AI suggestions. Approve the provider and data handling before enabling AI. |
-| 6. Testing and Deployment | Supervised and remote rehearsals, load checks, and operational readiness. | Confirm hosting, cohort size, corpus, capacity limits, and recovery procedures before pilot enrollment. |
-
-## Phase 1 checklist
-
-1. Record lecturer and student requirements, acceptance criteria, and MVP boundaries.
-2. Define the future directory structure, exam and attempt lifecycles, security boundaries, and failure behavior.
-3. Tie requirement IDs and feasibility checks to the phase exit gates.
-4. Propose root conventions for implementation, testing, security, and scope.
-5. Verify the skeleton, CI, and PDF experiment, then return the foundation pull request for review.
+| Authentication and course management | Supabase Auth username login, role profiles, course creation, and student enrollment routes are implemented. | Apply the migrations and exercise lecturer/student access with test accounts. |
+| Exams and results | Draft authoring, frozen publication, attempts, autosave, submission, grading, and results release are implemented. | Exercise the complete lifecycle against the configured Supabase project. |
+| PDF references | Private upload, versioning, extraction, text search, signed viewing, organization, and bookmarks are implemented. | Verify a text PDF and scanned/view-only PDF, including authorization boundaries. |
+| Deployment | Node API and static frontend can be deployed behind one origin with `/api` proxied to the API. | Configure host secrets, Supabase retention/backups, HTTPS, and health checks. |
+| Optional AI assistance | Disabled in the current API. | Remains deferred until a provider and data handling are explicitly selected. |
