@@ -11,9 +11,11 @@ export async function api<T>(
   method = 'GET',
   data?: unknown,
 ): Promise<T> {
+  const headers: Record<string, string> = { 'X-OpenBook-Request': '1' }
+  if (data !== undefined) headers['Content-Type'] = 'application/json'
   const response = await fetch('/api' + path, {
     method,
-    headers: { 'Content-Type': 'application/json', 'X-OpenBook-Request': '1' },
+    headers,
     body: data === undefined ? undefined : JSON.stringify(data),
   })
   if (!response.ok) {
