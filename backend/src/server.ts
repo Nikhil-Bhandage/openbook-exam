@@ -28,9 +28,21 @@ app.addHook('onRequest', async (request, reply) => {
   }
 })
 
-app.get('/api/health', async () => {
-  const { error } = await supabase.from('profiles').select('id', { head: true, count: 'exact' })
-  if (error) throw error
+app.get('/api/health', async (_request, reply) => {
+  const requiredTables = [
+    'profiles',
+    'courses',
+    'course_enrolments',
+    'course_documents',
+    'exams',
+    'attempts',
+    'exam_assignments',
+    'exam_releases',
+    'course_marks',
+    'document_pages',
+  ]
+  const checks = await Promise.all(requiredTables.map((table) => supabase.from(table).select('*').limit(0)))
+  if (checks.some((check) => check.error)) return reply.code(503).send({ status: 'unavailable', database: 'unavailable' })
   return { status: 'ok', database: 'available' }
 })
 
