@@ -179,6 +179,18 @@ function CourseView({
                   {x.title}
                 </button>
                 <span className="processing-status">{x.published_number ? 'Published' : 'Draft'}</span>
+                <button className="button-quiet" disabled={busy} aria-label={'Delete exam ' + x.title}
+                  onClick={() => {
+                    const published = x.published_number !== null
+                    const message = published
+                      ? `Delete the published exam “${x.title}”? It will be removed from assigned students. This cannot be undone.`
+                      : `Delete the unpublished draft “${x.title}”? This cannot be undone.`
+                    if (!window.confirm(message)) return
+                    void run(async () => {
+                      await api('/lecturer/exams/' + x.id, 'DELETE')
+                      reload((n) => n + 1)
+                    })
+                  }}>{x.published_number === null ? 'Delete draft' : 'Delete published'}</button>
               </div>
             ))}
             <form

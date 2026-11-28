@@ -11,3 +11,6 @@ export const supabase = createClient(config.supabaseUrl, config.supabaseSecretKe
 // Auth responses and sessions stay on this client; database queries always use
 // the isolated service-role client above.
 export const supabaseAuth = createClient(config.supabaseUrl, config.supabaseSecretKey, { auth: authOptions })
+// Isolated client for public student registration so it cannot replace the
+// authorization state used by password sign-in.
+export const supabaseSignup = createClient(config.supabaseUrl, config.supabaseSecretKey, { auth: authOptions })

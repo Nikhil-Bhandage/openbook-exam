@@ -1,7 +1,11 @@
 export type Question = {
+  type?: 'mcq' | 'numerical' | 'written'
   stem: string
   options: string[]
   correct: number
+  points?: number
+  expected_answer?: string
+  rubric?: string
   explanation?: string
   topics: string[]
   objectives: string[]

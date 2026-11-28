@@ -4,7 +4,7 @@ import Fastify from 'fastify'
 import { currentUser, requireRole } from './auth.js'
 import { config } from './config.js'
 import { cleanTitle, extractPdfPages, isPdf, PDF_BUCKET, storagePath } from './pdf.js'
-import { supabase, supabaseAuth } from './supabase.js'
+import { supabase, supabaseAuth, supabaseSignup } from './supabase.js'
 
 const app = Fastify({ logger: true, bodyLimit: config.pdfMaxBytes })
 
@@ -38,6 +38,7 @@ app.get('/api/health', async (_request, reply) => {
     'attempts',
     'exam_assignments',
     'exam_releases',
+    'exam_tab_switch_events',
     'course_marks',
     'document_pages',
   ]
@@ -84,6 +85,38 @@ app.post('/api/login', async (request, reply) => {
   if (profileError || !profile) return reply.code(401).send({ detail: 'User profile is not configured' })
   reply.setCookie('openbook_session', data.session.access_token, { httpOnly: true, sameSite: 'strict', secure: config.frontendOrigins.every((origin)=>origin.startsWith('https://')), path: '/api', maxAge: data.session.expires_in })
   return { id: profile.api_id, role: profile.role, username: profile.username ?? username }
+})
+
+app.post('/api/register', async (request, reply) => {
+  const body = request.body as { email?: string; username?: string; display_name?: string; password?: string } | undefined
+  const email = body?.email?.trim().toLowerCase()
+  const username = body?.username?.trim()
+  const displayName = body?.display_name?.trim()
+  const password = body?.password
+  if (!email || email.length > 320 || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) return reply.code(422).send({ detail: 'Enter a valid email address.' })
+  if (!username || !/^[a-zA-Z0-9._-]{3,40}$/.test(username)) return reply.code(422).send({ detail: 'Use a username with 3–40 letters, numbers, dots, underscores, or hyphens.' })
+  if (!displayName || displayName.length > 120) return reply.code(422).send({ detail: 'Enter a display name of up to 120 characters.' })
+  if (typeof password !== 'string' || password.length < 8 || password.length > 128) return reply.code(422).send({ detail: 'Password must be 8–128 characters.' })
+  const usernamePattern = username.replace(/[\\%_]/g, (character) => '\\' + character)
+  const { data: existing, error: usernameError } = await supabase.from('profiles').select('id').ilike('username', usernamePattern).maybeSingle()
+  if (usernameError) throw usernameError
+  if (existing) return reply.code(409).send({ detail: 'That username is already taken.' })
+  const { data, error } = await supabaseSignup.auth.signUp({ email, password })
+  if (error || !data.user) return reply.code(400).send({ detail: 'Could not create the account. Check the email or try again.' })
+  if (!data.user.identities?.length) return reply.code(409).send({ detail: 'An account with those details may already exist.' })
+  const { error: profileError } = await supabase.from('profiles').insert({ id: data.user.id, role: 'student', display_name: displayName, username })
+  if (profileError) {
+    await supabaseSignup.auth.admin.deleteUser(data.user.id)
+    if (profileError.code === '23505') return reply.code(409).send({ detail: 'That username is already taken.' })
+    throw profileError
+  }
+  if (data.session) {
+    reply.setCookie('openbook_session', data.session.access_token, { httpOnly: true, sameSite: 'strict', secure: config.frontendOrigins.every((origin)=>origin.startsWith('https://')), path: '/api', maxAge: data.session.expires_in })
+    const {data:profile,error:profileSelectError}=await supabase.from('profiles').select('api_id').eq('id',data.user.id).single()
+    if(profileSelectError)throw profileSelectError
+    return reply.code(201).send({ id: profile.api_id, role: 'student', username, needs_email_confirmation: false })
+  }
+  return reply.code(201).send({ needs_email_confirmation: true, message: 'Account created. Check your email to confirm it, then sign in.' })
 })
 
 app.post('/api/logout', async (_request, reply) => {
@@ -174,6 +207,21 @@ app.get('/api/lecturer/exams/:examId', async (request,reply)=>{
   return {...exam, frozen}
 })
 
+app.delete('/api/lecturer/exams/:examId',async(request,reply)=>{
+  const user=await currentUser(request);requireRole(user,'lecturer')
+  const {examId}=request.params as {examId:string};const exam=await lecturerExam(examId,user.id)
+  if(!exam)return reply.code(404).send({detail:'Exam not found'})
+  const {count,error:attemptError}=await supabase.from('attempts').select('id',{count:'exact',head:true}).eq('exam_id',examId)
+  if(attemptError)throw attemptError
+  if((count??0)>0)return reply.code(409).send({detail:'This exam has student attempts, so it cannot be deleted. Keep it to preserve grades and history.'})
+  const result=exam.published_number===null
+    ? await supabase.from('exams').delete().eq('id',exam.id).is('published',null).is('published_number',null).select('id').maybeSingle()
+    : await supabase.from('exams').delete().eq('id',exam.id).eq('published_number',exam.published_number).select('id').maybeSingle()
+  if(result.error){if(result.error.code==='23503')return reply.code(409).send({detail:'A student started this exam while it was being deleted. Refresh; exams with attempts cannot be deleted.'});throw result.error}
+  if(!result.data)return reply.code(409).send({detail:'The exam changed while you were deleting it. Refresh and try again.'})
+  return {ok:true}
+})
+
 app.put('/api/lecturer/exams/:examId', async(request,reply)=>{
   const user=await currentUser(request);requireRole(user,'lecturer')
   const {examId}=request.params as {examId:string};const exam=await examByApiId(examId)
@@ -200,7 +248,7 @@ app.post('/api/lecturer/exams/:examId/publish',async(request,reply)=>{
   const d=exam.draft;const now=Date.now()
   const opensAt=Date.parse(String(d.opens_at??''));const closesAt=Date.parse(String(d.closes_at??''))
   const questions=Array.isArray(d.questions)?d.questions:[];const students=Array.isArray(d.students)?d.students:[];const refs=Array.isArray(d.reference_versions)?d.reference_versions:[]
-  const invalidQuestion=questions.some((q:any)=>!q||typeof q.stem!=='string'||!q.stem.trim()||!Array.isArray(q.options)||q.options.length<2||q.options.some((x:any)=>typeof x!=='string'||!x.trim())||!Number.isInteger(q.correct)||q.correct<0||q.correct>=q.options.length||!Array.isArray(q.topics)||!q.topics.length||q.topics.some((x:any)=>typeof x!=='string'||!x.trim()))
+  const invalidQuestion=questions.some((q:any)=>{if(!q||typeof q.stem!=='string'||!q.stem.trim()||!Array.isArray(q.topics)||!q.topics.length||q.topics.some((x:any)=>typeof x!=='string'||!x.trim())||(q.type!==undefined&&!['mcq','numerical','written'].includes(q.type))||(q.points!==undefined&&(!Number.isInteger(q.points)||q.points<1||q.points>100)))return true;const type=questionType(q);if(type==='mcq')return !Array.isArray(q.options)||q.options.length<2||q.options.some((x:any)=>typeof x!=='string'||!x.trim())||!Number.isInteger(q.correct)||q.correct<0||q.correct>=q.options.length;return typeof q.expected_answer!=='string'||!q.expected_answer.trim()||typeof q.rubric!=='string'||!q.rubric.trim()})
   const invalidAssignments=!students.length||students.some((id:any)=>!Number.isInteger(Number(id))||Number(id)<1)||new Set(students.map(Number)).size!==students.length
   const invalidReferences=refs.some((id:any)=>!Number.isInteger(Number(id))||Number(id)<1)||new Set(refs.map(Number)).size!==refs.length
   if(typeof d.title!=='string'||!d.title.trim()||d.title.length>200||!d.instructions?.trim()||!d.rules?.trim()||!Number.isInteger(Number(d.duration))||Number(d.duration)<1||Number(d.duration)>600||invalidAssignments||!questions.length||questions.length>200||invalidQuestion||invalidReferences||!Number.isFinite(opensAt)||!Number.isFinite(closesAt)||opensAt<=now||closesAt<=opensAt)return reply.code(422).send({detail:'Complete exam rules, future schedule, student assignments, and valid tagged questions before publishing'})
@@ -223,7 +271,11 @@ async function studentExam(examId:string,userId:string){
   return examByApiId(examId)
 }
 function examAvailability(d:any){const now=Date.now();if(now<Date.parse(d.opens_at))return 'upcoming';if(now>=Date.parse(d.closes_at))return 'closed';return 'open'}
-function attemptShape(a:any,d:any){return {id:a.id,deadline:a.deadline,server_time:new Date().toISOString(),revision:a.revision,responses:a.responses,scratchpad:a.scratchpad,final_reason:a.final_reason,finalized_at:a.finalized_at,questions:(d.questions??[]).map((q:any)=>({stem:q.stem,options:q.options}))}}
+const manualGradesKey = '__openbook_manual_grades'
+const questionType = (question:any) => question.type === 'written' || question.type === 'numerical' ? question.type : 'mcq'
+const questionPoints = (question:any) => Number.isInteger(Number(question.points)) && Number(question.points) >= 1 && Number(question.points) <= 100 ? Number(question.points) : 1
+const isManualQuestion = (question:any) => questionType(question) !== 'mcq'
+function attemptShape(a:any,d:any){const responses=Object.fromEntries(Object.entries(a.responses??{}).filter(([key])=>key!==manualGradesKey));return {id:a.id,deadline:a.deadline,server_time:new Date().toISOString(),revision:a.revision,responses,scratchpad:a.scratchpad,final_reason:a.final_reason,finalized_at:a.finalized_at,questions:(d.questions??[]).map((q:any)=>({type:questionType(q),stem:q.stem,options:q.options??[],points:questionPoints(q)}))}}
 app.get('/api/student/exams',async(request)=>{
   const user=await currentUser(request);requireRole(user,'student')
   const {data:assignments,error}=await supabase.from('exam_assignments').select('exam_id').eq('student_id',user.id);if(error)throw error
@@ -258,8 +310,19 @@ app.post('/api/student/exams/:examId/start',async(request,reply)=>{
   if(error){const retry=await supabase.from('attempts').select('*').eq('exam_id',examId).eq('student_id',user.id).single();if(retry.error)throw error;return attemptShape(retry.data,exam.published)}
   return attemptShape(data,exam.published)
 })
+app.post('/api/student/exams/:examId/tab-switches',async(request,reply)=>{
+  const user=await currentUser(request);requireRole(user,'student');const {examId}=request.params as {examId:string}
+  const exam=await studentExam(examId,user.id);if(!exam?.published)return reply.code(404).send({detail:'Exam not found'})
+  const {data:attempt,error:attemptError}=await supabase.from('attempts').select('id,deadline,final_reason').eq('exam_id',examId).eq('student_id',user.id).maybeSingle()
+  if(attemptError)throw attemptError
+  if(!attempt||attempt.final_reason||Date.now()>=Date.parse(attempt.deadline))return reply.code(409).send({detail:'No active exam attempt'})
+  const {data,error}=await supabase.from('exam_tab_switch_events').insert({exam_id:Number(examId),attempt_id:attempt.id,student_id:user.id}).select('id,occurred_at').single()
+  if(error)throw error
+  return reply.code(201).send(data)
+})
 async function finalizeAttempt(attempt:any,d:any,reason:'submitted'|'expired'){
-  const score=(d.questions??[]).reduce((n:number,q:any,i:number)=>n+(attempt.responses?.[i]?.answer===q.correct?1:0),0)
+  const hasManual=(d.questions??[]).some(isManualQuestion)
+  const score=hasManual?null:(d.questions??[]).reduce((n:number,q:any,i:number)=>n+(attempt.responses?.[i]?.answer===q.correct?questionPoints(q):0),0)
   const {data,error}=await supabase.from('attempts').update({final_reason:reason,finalized_at:new Date().toISOString(),score,revision:attempt.revision+1}).eq('id',attempt.id).eq('revision',attempt.revision).is('final_reason',null).select('*').maybeSingle()
   if(error)throw error
   if(data)return attemptShape(data,d)
@@ -267,6 +330,9 @@ async function finalizeAttempt(attempt:any,d:any,reason:'submitted'|'expired'){
   if(latest.data.final_reason)return attemptShape(latest.data,d)
   return finalizeAttempt(latest.data,d,reason)
 }
+function manualGradesFor(attempt:any){return attempt.responses?.[manualGradesKey]??{}}
+function allManualQuestionsGraded(attempt:any,d:any){const grades=manualGradesFor(attempt);return (d.questions??[]).every((q:any,position:number)=>!isManualQuestion(q)||Number.isFinite(grades[String(position)]?.score))}
+function automaticScore(attempt:any,d:any){return (d.questions??[]).reduce((sum:number,q:any,position:number)=>sum+(!isManualQuestion(q)&&attempt.responses?.[position]?.answer===q.correct?questionPoints(q):0),0)}
 async function saveAttempt(request:import('fastify').FastifyRequest,reply:import('fastify').FastifyReply,kind:'question'|'scratchpad'){
   const user=await currentUser(request);requireRole(user,'student');const {examId}=request.params as {examId:string}
   const exam=await studentExam(examId,user.id);if(!exam?.published)return reply.code(404).send({detail:'Exam not found'})
@@ -280,9 +346,13 @@ async function saveAttempt(request:import('fastify').FastifyRequest,reply:import
   if(kind==='question'){
     const {position}=request.params as {position:string};const p=Number(position);const q=exam.published.questions?.[p]
     if(!q)return reply.code(404).send({detail:'Question not found'})
-    if(body.answer!==null&&(!Number.isInteger(body.answer)||body.answer<0||body.answer>=q.options.length))return reply.code(422).send({detail:'Invalid answer'})
+    const type=questionType(q)
+    if(type==='mcq'&&body.answer!==null&&(!Number.isInteger(body.answer)||body.answer<0||body.answer>=(q.options??[]).length))return reply.code(422).send({detail:'Invalid answer'})
+    if(type==='numerical'&&body.answer!==null&&(typeof body.answer!=='string'||body.answer.length>100||!Number.isFinite(Number(body.answer))))return reply.code(422).send({detail:'Enter a valid numerical answer'})
+    if(type==='numerical'&&body.work!==undefined&&(typeof body.work!=='string'||body.work.length>12000))return reply.code(422).send({detail:'Working must be under 12,000 characters'})
+    if(type==='written'&&body.answer!==null&&(typeof body.answer!=='string'||body.answer.length>12000))return reply.code(422).send({detail:'Written answers must be under 12,000 characters'})
     if(typeof body.flagged!=='boolean')return reply.code(422).send({detail:'Flag state is required'})
-    responses={...responses,[p]:{answer:body.answer,flagged:body.flagged}}
+    responses={...responses,[p]:{answer:body.answer,flagged:body.flagged,...(type==='numerical'?{work:body.work??''}:{})}}
   }else{
     if(typeof body.scratchpad!=='string'||body.scratchpad.length>20000)return reply.code(422).send({detail:'Invalid scratchpad'})
     scratchpad=body.scratchpad
@@ -347,6 +417,12 @@ app.post('/api/courses/:courseId/enroll', enrolStudent)
 app.post('/api/courses/:courseId/enrolments', enrolStudent)
 
 function referenceProjection(row:any){return {id:row.api_id,document_id:row.document_id,number:row.version_number,title:row.title,filename:row.original_filename,pages:row.page_count,size:Number(row.byte_size),status:row.status,folder:row.folder,topics:row.topics??[]}}
+async function sendStoredPdf(storagePath:string,reply:import('fastify').FastifyReply){
+  const {data,error}=await supabase.storage.from(PDF_BUCKET).download(storagePath)
+  if(error)throw error
+  const bytes=Buffer.from(await data.arrayBuffer())
+  return reply.type('application/pdf').header('content-length',String(bytes.byteLength)).send(bytes)
+}
 async function ownedCourse(courseId:string,uid:string){const c=await courseByApiId(courseId);return c?.lecturer_id===uid?c:null}
 app.get('/api/lecturer/courses/:courseId/references',async(request,reply)=>{
   const user=await currentUser(request);requireRole(user,'lecturer');const {courseId}=request.params as {courseId:string};const course=await ownedCourse(courseId,user.id)
@@ -388,7 +464,7 @@ app.get('/api/lecturer/courses/:courseId/references/:versionId/file',async(reque
   const user=await currentUser(request);requireRole(user,'lecturer');const {courseId,versionId}=request.params as {courseId:string;versionId:string};const course=await ownedCourse(courseId,user.id)
   if(!course)return reply.code(404).send({detail:'Course not found'})
   const {data:doc,error}=await supabase.from('course_documents').select('storage_path').eq('course_id',course.id).eq('api_id',versionId).maybeSingle();if(error)throw error;if(!doc)return reply.code(404).send({detail:'Reference not found'})
-  const {data,error:signError}=await supabase.storage.from(PDF_BUCKET).createSignedUrl(doc.storage_path,60);if(signError)throw signError;return reply.redirect(data.signedUrl)
+  return sendStoredPdf(doc.storage_path,reply)
 })
 app.get('/api/lecturer/courses/:courseId/references/export-policy',async(request)=>{const user=await currentUser(request);requireRole(user,'lecturer');return {allowed:true}})
 app.get('/api/lecturer/courses/:courseId/references/marks',async(request,reply)=>{
@@ -462,7 +538,7 @@ app.get('/api/student/exams/:examId/references/export-policy',async(request,repl
 app.get('/api/student/exams/:examId/references/:versionId/file',async(request,reply)=>{
   const user=await currentUser(request);requireRole(user,'student');const {examId,versionId}=request.params as {examId:string;versionId:string};const docs=await allowedStudentRefs(examId,user.id)
   const doc=docs?.find((x:any)=>String(x.api_id)===versionId);if(!doc)return reply.code(403).send({detail:'Reference is not permitted for this exam'})
-  const {data,error}=await supabase.storage.from(PDF_BUCKET).createSignedUrl(doc.storage_path,60);if(error)throw error;return reply.redirect(data.signedUrl)
+  return sendStoredPdf(doc.storage_path,reply)
 })
 app.get('/api/student/exams/:examId/references/marks',async(request,reply)=>{
   const user=await currentUser(request);requireRole(user,'student');const {examId}=request.params as {examId:string};const docs=await allowedStudentRefs(examId,user.id)
@@ -497,14 +573,14 @@ app.get('/api/student/exams/:examId/result',async(request,reply)=>{
   const {data:release,error:releaseError}=await supabase.from('exam_releases').select('released_at').eq('exam_id',examId).maybeSingle();if(releaseError)throw releaseError
   if(!release)return {status:attempt.final_reason??'in_progress',released:false}
   if(!attempt.final_reason)return {status:'in_progress',released:true}
-  const d=exam.published;const questions=(d.questions??[]).map((q:any,position:number)=>{const selected=attempt.responses?.[position]?.answer??null;const correct=selected===q.correct;return {position,stem:q.stem,options:q.options,correct:q.correct,selected,outcome:selected===null?'unanswered':correct?'correct':'incorrect',explanation:q.explanation}})
-  const score=Number(attempt.score??0);return {status:attempt.final_reason,released:true,feedback:{score,maximum:questions.length,percentage:questions.length?Math.round(100*score/questions.length):0,correct:score,incorrect:questions.filter((q:any)=>q.selected!==null&&q.selected!==q.correct).length,unanswered:questions.filter((q:any)=>q.selected===null).length,questions}}
+  const d=exam.published;return {status:attempt.final_reason,released:true,feedback:feedback(attempt,d,false)}
 })
 
-function feedback(attempt:any,d:any){
-  const questions=(d.questions??[]).map((q:any,position:number)=>{const selected=attempt.responses?.[position]?.answer??null;const correct=selected===q.correct;return {position,stem:q.stem,options:q.options,correct:q.correct,selected,outcome:selected===null?'unanswered':correct?'correct':'incorrect',explanation:q.explanation}})
-  const score=Number(attempt.score??questions.filter((q:any)=>q.selected===q.correct).length)
-  return {score,maximum:questions.length,percentage:questions.length?Math.round(100*score/questions.length):0,correct:score,incorrect:questions.filter((q:any)=>q.selected!==null&&q.selected!==q.correct).length,unanswered:questions.filter((q:any)=>q.selected===null).length,questions}
+function feedback(attempt:any,d:any,lecturer=true){
+  const grades=manualGradesFor(attempt)
+  const questions=(d.questions??[]).map((q:any,position:number)=>{const type=questionType(q);const selected=attempt.responses?.[position]?.answer??null;const grade=grades[String(position)];const autoCorrect=type==='mcq'&&selected!==null&&selected===q.correct;const outcome=type==='mcq'?(selected===null?'unanswered':autoCorrect?'correct':'incorrect'):grade?'graded':'awaiting grading';return {position,type,stem:q.stem,options:q.options??[],correct:type==='mcq'?q.correct:null,selected,...(lecturer&&type==='numerical'?{work:attempt.responses?.[position]?.work??''}:{}),outcome,points:questionPoints(q),points_earned:type==='mcq'?(autoCorrect?questionPoints(q):0):(grade?.score??null),manual_feedback:grade?.feedback??'',explanation:q.explanation,...(lecturer&&isManualQuestion(q)?{expected_answer:q.expected_answer,rubric:q.rubric}:{})}})
+  const score=attempt.score===null?null:Number(attempt.score);const maximum=questions.reduce((n:number,q:any)=>n+q.points,0)
+  return {score,maximum,percentage:score===null?null:maximum?Math.round(100*score/maximum):0,correct:questions.filter((q:any)=>q.type==='mcq'&&q.outcome==='correct').length,incorrect:questions.filter((q:any)=>q.type==='mcq'&&q.outcome==='incorrect').length,unanswered:questions.filter((q:any)=>q.selected===null).length,questions}
 }
 async function lecturerExam(examId:string,userId:string){const exam=await examByApiId(examId);if(!exam)return null;const {data,error}=await supabase.from('courses').select('lecturer_id').eq('id',exam.course_id).single();if(error||data?.lecturer_id!==userId)return null;return exam}
 app.get('/api/lecturer/exams/:examId/results',async(request,reply)=>{
@@ -518,19 +594,50 @@ app.get('/api/lecturer/exams/:examId/results',async(request,reply)=>{
   if(assignments.error)throw assignments.error;if(attempts.error)throw attempts.error;if(release.error)throw release.error
   const attemptMap=new Map(attempts.data.map(a=>[a.student_id,a]));const finalized=attempts.data.filter(a=>a.final_reason);const graded=finalized.filter(a=>a.score!==null)
   const scoreList=graded.map(a=>Number(a.score));const average=scoreList.length?scoreList.reduce((a,b)=>a+b,0)/scoreList.length:null
-  const assignedStudents=assignments.data.map((a:any)=>{const at=attemptMap.get(a.student_id);return {username:a.profiles.username,attempt_id:at?.id??null,final_reason:at?.final_reason??null,score:at?.score??null,maximum:d.questions.length}})
+  const maximum=(d.questions??[]).reduce((sum:number,q:any)=>sum+questionPoints(q),0)
+  const assignedStudents=assignments.data.map((a:any)=>{const at=attemptMap.get(a.student_id);return {username:a.profiles.username,attempt_id:at?.id??null,final_reason:at?.final_reason??null,score:at?.score??null,maximum}})
   const offset=Math.max(0,Number((request.query as any)?.offset)||0)
-  const questions=(d.questions??[]).map((q:any,position:number)=>{let correct=0,incorrect=0,unanswered=0;for(const a of finalized){const answer=a.responses?.[position]?.answer;if(answer===null||answer===undefined)unanswered++;else if(answer===q.correct)correct++;else incorrect++}return {position,stem:q.stem,correct,incorrect,unanswered,total:finalized.length}})
-  const grouped=(key:'topics'|'objectives')=>{const groups=new Map<string,{name:string;correct:number;total:number}>();for(let i=0;i<(d.questions??[]).length;i++){const q=d.questions[i];for(const name of q[key]??[]){const g=groups.get(name)??{name,correct:0,total:0};for(const a of finalized){g.total++;if(a.responses?.[i]?.answer===q.correct)g.correct++}groups.set(name,g)}}return [...groups.values()]}
-  const releaseBlock=Date.now()<Date.parse(d.closes_at)?'Results can be released after the exam closes.':attempts.data.some(a=>!a.final_reason)?'Finalize all started attempts before releasing results.':null
+  const questions=(d.questions??[]).map((q:any,position:number)=>{let correct=0,incorrect=0,unanswered=0;for(const a of finalized){const answer=a.responses?.[position]?.answer;if(answer===null||answer===undefined)unanswered++;else if(isManualQuestion(q)){const points=manualGradesFor(a)[String(position)]?.score;if(points===null||points===undefined)unanswered++;else if(points===questionPoints(q))correct++;else incorrect++}else if(answer===q.correct)correct++;else incorrect++}return {position,stem:q.stem,correct,incorrect,unanswered,total:finalized.length}})
+  const grouped=(key:'topics'|'objectives')=>{const groups=new Map<string,{name:string;correct:number;total:number}>();for(let i=0;i<(d.questions??[]).length;i++){const q=d.questions[i];for(const name of q[key]??[]){const g=groups.get(name)??{name,correct:0,total:0};for(const a of finalized){g.total++;if(isManualQuestion(q)){const mark=manualGradesFor(a)[String(i)]?.score;if(mark===questionPoints(q))g.correct++}else if(a.responses?.[i]?.answer===q.correct)g.correct++}groups.set(name,g)}}return [...groups.values()]}
+  const releaseBlock=Date.now()<Date.parse(d.closes_at)?'Results can be released after the exam closes.':attempts.data.some(a=>!a.final_reason)?'Finalize all started attempts before releasing results.':attempts.data.some(a=>a.final_reason&&!allManualQuestionsGraded(a,d))?'Grade every numerical and written response before releasing results.':null
   const distributions=new Map<number,number>();for(const a of graded)distributions.set(Number(a.score),(distributions.get(Number(a.score))??0)+1)
   return {title:d.title,version:exam.published_number,release:release.data,release_block:releaseBlock,totals:{assigned:assignments.data.length,started:attempts.data.length,finalized:finalized.length,graded:graded.length,submitted:finalized.filter(a=>a.final_reason==='submitted').length,expired:finalized.filter(a=>a.final_reason==='expired').length,average,highest:scoreList.length?Math.max(...scoreList):null,lowest:scoreList.length?Math.min(...scoreList):null},students:assignedStudents.slice(offset,offset+30),distribution:[...distributions].map(([score,students])=>({score,students})),questions,topics:grouped('topics'),objectives:grouped('objectives')}
+})
+app.get('/api/lecturer/exams/:examId/tab-switches',async(request,reply)=>{
+  const user=await currentUser(request);requireRole(user,'lecturer');const {examId}=request.params as {examId:string}
+  const exam=await lecturerExam(examId,user.id);if(!exam)return reply.code(404).send({detail:'Exam not found'})
+  const {data,error}=await supabase.from('exam_tab_switch_events').select('id,student_id,occurred_at').eq('exam_id',examId).order('occurred_at',{ascending:false}).limit(100)
+  if(error)throw error
+  const studentIds=[...new Set(data.map((event:any)=>event.student_id))]
+  const {data:profiles, error:profileError}=studentIds.length?await supabase.from('profiles').select('id,username').in('id',studentIds):{data:[],error:null}
+  if(profileError)throw profileError
+  const usernames=new Map((profiles??[]).map((profile:any)=>[profile.id,profile.username]))
+  return {events:data.map((event:any)=>({id:event.id,student:usernames.get(event.student_id)??'Student',occurred_at:event.occurred_at}))}
 })
 app.get('/api/lecturer/exams/:examId/results/attempts/:attemptId',async(request,reply)=>{
   const user=await currentUser(request);requireRole(user,'lecturer');const {examId,attemptId}=request.params as {examId:string;attemptId:string};const exam=await lecturerExam(examId,user.id)
   if(!exam?.published)return reply.code(404).send({detail:'Exam not found'})
   const {data,error}=await supabase.from('attempts').select('*').eq('id',attemptId).eq('exam_id',examId).single();if(error)throw error
-  return feedback(data,exam.published)
+  return feedback(data,exam.published,true)
+})
+app.put('/api/lecturer/exams/:examId/results/attempts/:attemptId/grade',async(request,reply)=>{
+  const user=await currentUser(request);requireRole(user,'lecturer');const {examId,attemptId}=request.params as {examId:string;attemptId:string};const exam=await lecturerExam(examId,user.id)
+  if(!exam?.published)return reply.code(404).send({detail:'Exam not found'})
+  const {data:release,error:releaseError}=await supabase.from('exam_releases').select('exam_id').eq('exam_id',examId).maybeSingle();if(releaseError)throw releaseError
+  if(release)return reply.code(409).send({detail:'Results have already been released; grades are locked.'})
+  const {data:attempt,error:attemptError}=await supabase.from('attempts').select('*').eq('id',attemptId).eq('exam_id',examId).single();if(attemptError)throw attemptError
+  if(!attempt.final_reason)return reply.code(409).send({detail:'The student must submit before grading.'})
+  const body=request.body as {grades?:{position:number;score:number;feedback?:string}[]}
+  const manualPositions=(exam.published.questions??[]).flatMap((q:any,position:number)=>isManualQuestion(q)?[position]:[])
+  if(!Array.isArray(body?.grades)||body.grades.length!==manualPositions.length)return reply.code(422).send({detail:'Submit a score for every written and numerical question.'})
+  const positions=new Set<number>();const grades={...manualGradesFor(attempt)}
+  for(const grade of body.grades){const position=Number(grade.position);const q=exam.published.questions[position];if(!manualPositions.includes(position)||positions.has(position)||!Number.isFinite(grade.score)||grade.score<0||grade.score>questionPoints(q)||typeof(grade.feedback??'')!=='string'||(grade.feedback??'').length>4000)return reply.code(422).send({detail:'Check each manual score and feedback.'});positions.add(position);grades[String(position)]={score:Number(grade.score),feedback:(grade.feedback??'').trim(),graded_by:user.id,graded_at:new Date().toISOString()}}
+  const complete=manualPositions.every((position:number)=>Number.isFinite(grades[String(position)]?.score))
+  const score=complete?automaticScore(attempt,exam.published)+manualPositions.reduce((sum:number,position:number)=>sum+Number(grades[String(position)].score),0):null
+  const responses={...(attempt.responses??{}),[manualGradesKey]:grades}
+  const {data,error}=await supabase.from('attempts').update({responses,score,revision:attempt.revision+1}).eq('id',attempt.id).eq('revision',attempt.revision).select('*').maybeSingle()
+  if(error)throw error;if(!data)return reply.code(409).send({detail:'The attempt changed. Reload the grade form and try again.'})
+  return feedback(data,exam.published,true)
 })
 app.post('/api/lecturer/exams/:examId/results/release',async(request,reply)=>{
   const user=await currentUser(request);requireRole(user,'lecturer');const {examId}=request.params as {examId:string};const exam=await lecturerExam(examId,user.id)
@@ -538,12 +645,96 @@ app.post('/api/lecturer/exams/:examId/results/release',async(request,reply)=>{
   if(Date.now()<Date.parse(exam.published.closes_at))return reply.code(409).send({detail:'Exam has not closed'})
   const {data:attempts,error:attemptError}=await supabase.from('attempts').select('id,final_reason').eq('exam_id',examId);if(attemptError)throw attemptError
   if(attempts.some(a=>!a.final_reason))return reply.code(409).send({detail:'Finalize all started attempts before releasing'})
+  const {data:gradedAttempts,error:gradedError}=await supabase.from('attempts').select('*').eq('exam_id',examId);if(gradedError)throw gradedError
+  if(gradedAttempts.some(a=>!allManualQuestionsGraded(a,exam.published)))return reply.code(409).send({detail:'Grade every numerical and written response before releasing'})
   const {data,error}=await supabase.from('exam_releases').upsert({exam_id:Number(examId),released_by:user.id},{onConflict:'exam_id',ignoreDuplicates:true}).select('released_at').single()
   if(error){const existing=await supabase.from('exam_releases').select('released_at').eq('exam_id',examId).single();if(existing.error)throw error;return existing.data}
   return data
 })
 
-app.get('/api/lecturer/exams/:examId/assistance',async(request,reply)=>{const user=await currentUser(request);requireRole(user,'lecturer');if(!await lecturerExam((request.params as any).examId,user.id))return reply.code(404).send({detail:'Exam not found'});return {provider:'disabled'}})
+app.get('/api/lecturer/exams/:examId/assistance',async(request,reply)=>{const user=await currentUser(request);requireRole(user,'lecturer');if(!await lecturerExam((request.params as any).examId,user.id))return reply.code(404).send({detail:'Exam not found'});return {provider:config.geminiApiKey?'gemini':'disabled'}})
+const aiRequestTimes=new Map<string,number[]>()
+app.post('/api/lecturer/exams/:examId/assistance/question',async(request,reply)=>{
+  const user=await currentUser(request);requireRole(user,'lecturer');const {examId}=request.params as {examId:string}
+  if(!await lecturerExam(examId,user.id))return reply.code(404).send({detail:'Exam not found'})
+  if(!config.geminiApiKey)return reply.code(503).send({detail:'AI is not configured. Add GEMINI_API_KEY to the backend environment.'})
+  const now=Date.now();const recent=(aiRequestTimes.get(user.id)??[]).filter((time)=>now-time<60_000);if(recent.length>=8)return reply.code(429).send({detail:'AI question generation limit reached. Try again in a minute.'});recent.push(now);aiRequestTimes.set(user.id,recent)
+  const body=request.body as {topic?:string;objective?:string;type?:string;difficulty?:string;context?:string;skill?:string}
+  const topic=body?.topic?.trim();const objective=body?.objective?.trim();const type=body?.type
+  const context=body?.context?.trim();const difficulty=body?.difficulty?.trim()??'Intermediate';const skill=body?.skill?.trim()??''
+  if(!topic||topic.length>160||!objective||objective.length>240||!context||context.length>600||!['mcq','numerical','written'].includes(String(type)))return reply.code(422).send({detail:'Enter a topic, learning objective, real-world context, and valid question type.'})
+  const schema={type:'object',additionalProperties:false,properties:{type:{type:'string',enum:['mcq','numerical','written']},stem:{type:'string'},options:{type:'array',items:{type:'string'}},correct:{type:'integer'},points:{type:'integer'},expected_answer:{type:'string'},rubric:{type:'string'},explanation:{type:'string'},topics:{type:'array',items:{type:'string'}},objectives:{type:'array',items:{type:'string'}}},required:['type','stem','options','correct','points','expected_answer','rubric','explanation','topics','objectives']}
+  const prompt={topic,objective,type,difficulty,context,skill}
+  let response:Response
+  try{
+    response=await fetch('https://generativelanguage.googleapis.com/v1beta/interactions',{method:'POST',headers:{'x-goog-api-key':config.geminiApiKey,'content-type':'application/json'},signal:AbortSignal.timeout(45_000),body:JSON.stringify({model:config.geminiModel,store:false,system_instruction:'Create one technically sound, real-world, application-level examination question for a lecturer. Focus on applying the stated learning objective in the stated context. Do not make up unsupported facts. Keep the question fair and self-contained. Provide a marking rubric and expected answer for numerical or written questions. For MCQ provide four plausible options and one correct option index. All generated content is a draft for human review; never claim that correctness is guaranteed.',input:JSON.stringify(prompt),generation_config:{max_output_tokens:1400},response_format:{type:'text',mime_type:'application/json',schema}})})
+  }catch(error){
+    const failure=error as Error&{cause?:Error&{code?:string}}
+    request.log.warn({errorName:failure.name,causeCode:failure.cause?.code},'Could not connect to Gemini')
+    const detail=failure.name==='TimeoutError'?'Gemini took too long to respond. Try again.':'The backend could not reach Gemini. Check the backend internet connection and try again.'
+    return reply.code(502).send({detail})
+  }
+  if(!response.ok){
+    const providerError:any=await response.json().catch(()=>undefined)
+    const providerMessage=typeof providerError?.error?.message==='string'?providerError.error.message.slice(0,240):''
+    request.log.warn({status:response.status,providerCode:providerError?.error?.status??providerError?.error?.code,message:providerMessage},'Gemini question generation request failed')
+    const detail=response.status===401||response.status===403?'Gemini rejected the API key. Check GEMINI_API_KEY in backend/.env, then restart the backend.':response.status===404?'Gemini model not found. Set GEMINI_MODEL to a model available to your Google AI Studio project.':response.status===429?'Gemini usage limit reached. Check the project’s quota and billing in Google AI Studio.':response.status===503?'Gemini is temporarily busy. Wait a little and try generating the question again.':response.status===400?`Gemini rejected the request${providerMessage?`: ${providerMessage}`:''}.`:'Gemini could not generate a question. Check the backend terminal for its error status.'
+    return reply.code(502).send({detail})
+  }
+  const result:any=await response.json().catch(()=>undefined)
+  if(!result)return reply.code(502).send({detail:'Gemini returned an unreadable response. Try again.'})
+  const outputText=typeof result.output_text==='string'?result.output_text:result.steps?.flatMap((step:any)=>step.content??[]).find((part:any)=>part.type==='text')?.text
+  if(typeof outputText!=='string')return reply.code(502).send({detail:'AI returned no question draft. Try again.'})
+  let question:any
+  try{question=JSON.parse(outputText)}catch{return reply.code(502).send({detail:'AI returned an invalid question draft. Try again.'})}
+  const validType=question?.type===type
+  const validCommon=typeof question?.stem==='string'&&question.stem.trim().length>0&&Number.isInteger(question.points)&&question.points>=1&&question.points<=100&&Array.isArray(question.topics)&&question.topics.length>0
+  const validTypeSpecific=type==='mcq'?Array.isArray(question.options)&&question.options.length>=2&&question.options.every((option:any)=>typeof option==='string'&&option.trim())&&Number.isInteger(question.correct)&&question.correct>=0&&question.correct<question.options.length:typeof question.expected_answer==='string'&&question.expected_answer.trim()&&typeof question.rubric==='string'&&question.rubric.trim()
+  if(!validType||!validCommon||!validTypeSpecific)return reply.code(502).send({detail:'AI draft did not pass validation. Try again.'})
+  return {provider:'gemini',question:{...question,topics:[topic,...(question.topics.filter((name:string)=>name.toLowerCase()!==topic.toLowerCase()))],objectives:objective?[objective,...(question.objectives??[]).filter((name:string)=>name.toLowerCase()!==objective.toLowerCase())]:[]}}
+})
+
+app.post('/api/lecturer/exams/:examId/assistance/guidance',async(request,reply)=>{
+  const user=await currentUser(request);requireRole(user,'lecturer');const {examId}=request.params as {examId:string}
+  const exam=await lecturerExam(examId,user.id)
+  if(!exam)return reply.code(404).send({detail:'Exam not found'})
+  if(!config.geminiApiKey)return reply.code(503).send({detail:'AI is not configured. Add GEMINI_API_KEY to the backend environment.'})
+  const now=Date.now();const recent=(aiRequestTimes.get(user.id)??[]).filter((time)=>now-time<60_000);if(recent.length>=8)return reply.code(429).send({detail:'AI request limit reached. Try again in a minute.'});recent.push(now);aiRequestTimes.set(user.id,recent)
+  const body=request.body as {description?:string;context?:{title?:string;duration?:number|null;questionTypes?:string[];selectedReferenceIds?:number[]}}
+  const description=body?.description?.trim();const context=body?.context
+  if(!description||description.length>1000||!context||typeof context.title!=='string'||context.title.length>200||!(context.duration===null||Number.isInteger(context.duration))||!Array.isArray(context.questionTypes)||context.questionTypes.length>10||context.questionTypes.some((type)=>!['mcq','numerical','written'].includes(type))||!Array.isArray(context.selectedReferenceIds)||context.selectedReferenceIds.length>100||context.selectedReferenceIds.some((id)=>!Number.isInteger(id)||id<1))return reply.code(422).send({detail:'Describe the exam in up to 1,000 characters and retry.'})
+  const {data:course,error:courseError}=await supabase.from('courses').select('name').eq('id',exam.course_id).single();if(courseError)throw courseError
+  let permittedPdfs:string[]=[]
+  if(context.selectedReferenceIds.length){
+    const {data:resources,error:resourceError}=await supabase.from('course_documents').select('title,api_id').eq('course_id',exam.course_id).in('api_id',context.selectedReferenceIds)
+    if(resourceError)throw resourceError
+    permittedPdfs=(resources??[]).map((resource:any)=>resource.title)
+  }
+  const prompt={lecturer_description:description,exam:{course:course.name,title:context.title,duration_minutes:context.duration,question_types:[...new Set(context.questionTypes)]},selected_permitted_pdfs:permittedPdfs}
+  const schema={type:'object',additionalProperties:false,properties:{instructions:{type:'string'},rules:{type:'string'},calculator:{type:'boolean'},calculator_reason:{type:'string'}},required:['instructions','rules','calculator','calculator_reason']}
+  let response:Response
+  try{
+    response=await fetch('https://generativelanguage.googleapis.com/v1beta/interactions',{method:'POST',headers:{'x-goog-api-key':config.geminiApiKey,'content-type':'application/json'},signal:AbortSignal.timeout(45_000),body:JSON.stringify({model:config.geminiModel,store:false,system_instruction:'Draft concise, student-facing examination instructions and permitted-resource rules from the lecturer’s description. Use plain, clear language. Do not invent dates, duration, grading policy, collaboration rules, external-resource permissions, or other institutional rules not stated by the lecturer. Only name PDFs in selected_permitted_pdfs as permitted; if the list is empty, say no course PDFs are currently selected and the lecturer must choose permitted files in the exam settings. Recommend whether a calculator should be permitted based on the described questions and explain briefly. This is a draft for lecturer review; never publish or save it yourself.',input:JSON.stringify(prompt),generation_config:{max_output_tokens:1200},response_format:{type:'text',mime_type:'application/json',schema}})})
+  }catch(error){
+    const failure=error as Error&{cause?:Error&{code?:string}}
+    request.log.warn({errorName:failure.name,causeCode:failure.cause?.code},'Could not connect to Gemini for exam guidance')
+    return reply.code(502).send({detail:failure.name==='TimeoutError'?'Gemini took too long to respond. Try again.':'The backend could not reach Gemini. Check the backend internet connection and try again.'})
+  }
+  if(!response.ok){
+    const providerError:any=await response.json().catch(()=>undefined)
+    const providerMessage=typeof providerError?.error?.message==='string'?providerError.error.message.slice(0,240):''
+    request.log.warn({status:response.status,providerCode:providerError?.error?.status??providerError?.error?.code,message:providerMessage},'Gemini exam guidance request failed')
+    const detail=response.status===401||response.status===403?'Gemini rejected the API key. Check GEMINI_API_KEY and restart the backend.':response.status===429?'Gemini usage limit reached. Check Google AI Studio quota and billing.':response.status===503?'Gemini is temporarily busy. Wait a little and try again.':`Gemini could not draft exam guidance${providerMessage?`: ${providerMessage}`:''}.`
+    return reply.code(502).send({detail})
+  }
+  const result:any=await response.json().catch(()=>undefined)
+  const outputText=typeof result?.output_text==='string'?result.output_text:result?.steps?.flatMap((step:any)=>step.content??[]).find((part:any)=>part.type==='text')?.text
+  if(typeof outputText!=='string')return reply.code(502).send({detail:'Gemini returned no exam guidance. Try again.'})
+  let guidance:any
+  try{guidance=JSON.parse(outputText)}catch{return reply.code(502).send({detail:'Gemini returned invalid exam guidance. Try again.'})}
+  if(typeof guidance?.instructions!=='string'||!guidance.instructions.trim()||guidance.instructions.length>4000||typeof guidance?.rules!=='string'||!guidance.rules.trim()||guidance.rules.length>4000||typeof guidance.calculator!=='boolean'||typeof guidance.calculator_reason!=='string'||guidance.calculator_reason.length>500)return reply.code(502).send({detail:'Gemini exam guidance did not pass validation. Try again.'})
+  return {provider:'gemini',guidance}
+})
 
 let expiryRunning=false
 async function expireOverdueAttempts(){

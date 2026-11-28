@@ -10,7 +10,9 @@ The database stores UUID identities and relationships. Numeric `api_id` values a
 
 ## Exams
 
-Lecturers create courses, enroll students into course sections A–D, and create drafts. They can assign individuals or select a whole section, then publish a validated frozen revision. Publishing and assignment creation use a database function so both changes commit atomically. Students can start or resume their assigned attempt, save answers and scratchpad notes, and submit before the server-enforced deadline. The API finalizes expired attempts and calculates objective MCQ scores. Lecturers can inspect results and release feedback after the exam closes and attempts are finalized.
+Lecturers create courses, enroll students into course sections A–D, and create drafts. Students can self-register with a student-only role and wait for lecturer enrollment. Lecturers can assign individuals or whole sections, then publish validated, frozen revisions containing MCQ, numerical, and written questions. Students can start or resume an assigned attempt, save answers and scratchpad notes, and submit before the server-enforced deadline. MCQs are scored automatically; numerical and written answers are stored for lecturer grading. Manual marks and feedback are kept in a private sub-object within the attempt JSON and are removed from student attempt responses. Results remain hidden until the lecturer releases them after the exam closes, attempts are finalized, and every manual question is graded.
+
+AI question drafting is optional and uses lecturer-supplied topic, objective, difficulty, context, and target skill only. The Gemini key stays in the Node service environment. Generated question text is validated and returned as a draft; it is not saved or published until the lecturer explicitly adds and reviews it.
 
 ## PDF references
 

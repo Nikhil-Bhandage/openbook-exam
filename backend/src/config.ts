@@ -15,5 +15,7 @@ export const config = {
     .filter(Boolean),
   supabaseUrl: required('SUPABASE_URL'),
   supabaseSecretKey: required('SUPABASE_SECRET_KEY'),
+  geminiApiKey: process.env.GEMINI_API_KEY?.trim() ?? '',
+  geminiModel: process.env.GEMINI_MODEL?.trim() || 'gemini-3.5-flash-lite',
   pdfMaxBytes: Number(process.env.PDF_MAX_BYTES ?? 20 * 1024 * 1024),
 } as const

@@ -5,15 +5,15 @@
 1. In the Supabase dashboard, open **SQL Editor** and run `migrations/202611240001_pdf_library.sql`.
 2. Run `migrations/202611280001_exam_workflows.sql` after the first migration succeeds.
 3. Run `migrations/202611280002_course_sections.sql` after the exam workflow migration succeeds. Existing course enrolments start in Section A.
-4. In **Authentication > Users**, create the lecturer and student accounts that will sign in to the app.
-5. For each created user, copy the user's UUID and add a matching profile in SQL Editor:
+4. In **Authentication > Users**, create lecturer accounts that will sign in to the app. Students can use **Create a student account** on the sign-in page; the app creates their Auth user and profile with the `student` role.
+5. For each lecturer account, copy the user's UUID and add a matching profile in SQL Editor:
 
 ```sql
 insert into public.profiles (id, role, display_name, username)
 values ('USER_UUID_HERE', 'lecturer', 'Lecturer name', 'lecturer');
 ```
 
-Use `student` instead of `lecturer` for student accounts and choose a unique username. Do not run this with a real password in the query.
+Use a unique username. Do not run this with a real password in the query. Never create a lecturer profile for an untrusted user.
 
 ## Security model
 
