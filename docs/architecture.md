@@ -10,7 +10,7 @@ The database stores UUID identities and relationships. Numeric `api_id` values a
 
 ## Exams
 
-Lecturers create drafts, assign enrolled students, and publish a validated frozen revision. Publishing and assignment creation use a database function so both changes commit atomically. Students can start or resume their assigned attempt, save answers and scratchpad notes, and submit before the server-enforced deadline. The API finalizes expired attempts and calculates objective MCQ scores. Lecturers can inspect results and release feedback after the exam closes and attempts are finalized.
+Lecturers create courses, enroll students into course sections A–D, and create drafts. They can assign individuals or select a whole section, then publish a validated frozen revision. Publishing and assignment creation use a database function so both changes commit atomically. Students can start or resume their assigned attempt, save answers and scratchpad notes, and submit before the server-enforced deadline. The API finalizes expired attempts and calculates objective MCQ scores. Lecturers can inspect results and release feedback after the exam closes and attempts are finalized.
 
 ## PDF references
 

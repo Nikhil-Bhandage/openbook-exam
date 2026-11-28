@@ -7,6 +7,7 @@ OpenBook is a computer-based open-book examination platform. The current backend
 The Node backend now provides the main lecturer and student examination flow:
 
 - lecturers can create courses, enroll existing students by username, and author scheduled MCQ exams;
+- lecturers can place each enrollee in Section A, B, C, or D and select everyone in a section when assigning an exam;
 - exams validate and publish a frozen revision, enforce one attempt per assigned student, and support timed answer/scratchpad saves and submission;
 - lecturers can review grades and performance, then release results after the exam closes and started attempts are finalized;
 - lecturers can upload, version, and organize PDFs up to 20 MiB;
@@ -20,7 +21,9 @@ The React frontend calls the Node API using username/password login and the HTTP
 
 ## One-time Supabase setup
 
-Follow [supabase/README.md](supabase/README.md). Run both SQL migrations in order, then create lecturer/student Auth users and profiles with unique usernames.
+Follow [supabase/README.md](supabase/README.md). Run all three SQL migrations in order, then create lecturer/student Auth users and profiles with unique usernames.
+
+For a demo course, the optional [demo cohort seeder](supabase/README.md#optional-demo-cohort) can create 40 synthetic students (`student_01`–`student_40`) and enroll 10 in each section. Their demo passwords match their usernames.
 
 ## Run the Node API locally
 

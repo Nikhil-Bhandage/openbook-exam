@@ -41,7 +41,10 @@ app.get('/api/health', async (_request, reply) => {
     'course_marks',
     'document_pages',
   ]
-  const checks = await Promise.all(requiredTables.map((table) => supabase.from(table).select('*').limit(0)))
+  const checks = await Promise.all([
+    ...requiredTables.map((table) => supabase.from(table).select('*').limit(0)),
+    supabase.from('course_enrolments').select('section').limit(0),
+  ])
   if (checks.some((check) => check.error)) return reply.code(503).send({ status: 'unavailable', database: 'unavailable' })
   return { status: 'ok', database: 'available' }
 })
@@ -129,7 +132,7 @@ app.get('/api/courses/:courseId', async (request, reply) => {
     return {id:course.api_id,name:course.name,students:[],labels:[]}
   }
   const [students, labels] = await Promise.all([
-    supabase.from('course_enrolments').select('profiles(api_id, username)').eq('course_id', course.id),
+    supabase.from('course_enrolments').select('section, profiles(api_id, username)').eq('course_id', course.id),
     supabase.from('exams').select('draft').eq('course_id', course.id),
   ])
   if (students.error) throw students.error
@@ -139,7 +142,7 @@ app.get('/api/courses/:courseId', async (request, reply) => {
     for (const name of question.topics ?? []) terms.set(`topic:${name}`, {kind:'topic',name})
     for (const name of question.objectives ?? []) terms.set(`objective:${name}`, {kind:'objective',name})
   }
-  return { id: course.api_id, name: course.name, students: students.data.map((x:any) => ({id:x.profiles.api_id, username:x.profiles.username})), labels:[...terms.values()] }
+  return { id: course.api_id, name: course.name, students: students.data.map((x:any) => ({id:x.profiles.api_id, username:x.profiles.username, section:x.section})), labels:[...terms.values()] }
 })
 
 app.post('/api/lecturer/courses/:courseId/exams', async (request, reply) => {
@@ -304,13 +307,15 @@ async function enrolStudent(request: import('fastify').FastifyRequest, reply: im
   const user = await currentUser(request)
   requireRole(user, 'lecturer')
   const { courseId } = request.params as { courseId: string }
-  const body = request.body as { username?: string; studentEmail?: string } | undefined
+  const body = request.body as { username?: string; studentEmail?: string; section?: string } | undefined
   const studentUsername = body?.username?.trim()
   const studentEmail = body?.studentEmail?.trim().toLowerCase()
+  const section = body?.section ?? 'A'
   if ((!studentUsername && !studentEmail) || (studentUsername?.length ?? 0) > 120 || (studentEmail?.length ?? 0) > 320) {
     return reply.code(422).send({ detail: 'A student username is required' })
   }
   if (studentUsername && !/^[a-zA-Z0-9._-]{1,120}$/.test(studentUsername)) return reply.code(422).send({ detail: 'Use a username with letters, numbers, dots, underscores, or hyphens' })
+  if (!['A', 'B', 'C', 'D'].includes(section)) return reply.code(422).send({ detail: 'Choose section A, B, C, or D' })
 
   const { data: course, error: courseError } = await supabase
     .from('courses')
@@ -333,9 +338,9 @@ async function enrolStudent(request: import('fastify').FastifyRequest, reply: im
 
   const { error: enrolmentError } = await supabase
     .from('course_enrolments')
-    .upsert({ course_id: course.id, student_id: profile.id }, { onConflict: 'course_id,student_id', ignoreDuplicates: true })
+    .upsert({ course_id: course.id, student_id: profile.id, section }, { onConflict: 'course_id,student_id' })
   if (enrolmentError) throw enrolmentError
-  return reply.code(201).send({ studentId: profile.api_id, username: profile.username, displayName: profile.display_name })
+  return reply.code(201).send({ studentId: profile.api_id, username: profile.username, displayName: profile.display_name, section })
 }
 
 app.post('/api/courses/:courseId/enroll', enrolStudent)

@@ -240,22 +240,45 @@ export function Editor({
           {!roster.students.length && (
             <p>Enroll a student in the course first.</p>
           )}
-          {roster.students.map((s) => (
-            <label key={s.id}>
-              <input
-                type="checkbox"
-                checked={draft.students.includes(s.id)}
-                onChange={(e) =>
-                  change({
-                    students: e.target.checked
-                      ? [...draft.students, s.id]
-                      : draft.students.filter((id) => id !== s.id),
-                  })
-                }
-              />{' '}
-              {s.username}
-            </label>
-          ))}
+          {(['A', 'B', 'C', 'D'] as const).map((section) => {
+            const sectionStudents = roster.students.filter((s) => s.section === section)
+            const selectedCount = sectionStudents.filter((s) => draft.students.includes(s.id)).length
+            return (
+              <fieldset key={section}>
+                <legend>Section {section}</legend>
+                {sectionStudents.length === 0 ? <p>No students in this section.</p> : (
+                  <>
+                    <label>
+                      <input
+                        type="checkbox"
+                        checked={selectedCount === sectionStudents.length}
+                        onChange={(e) => change({
+                          students: e.target.checked
+                            ? [...new Set([...draft.students, ...sectionStudents.map((s) => s.id)])]
+                            : draft.students.filter((id) => !sectionStudents.some((s) => s.id === id)),
+                        })}
+                      />{' '}
+                      Select all in Section {section}
+                    </label>
+                    {sectionStudents.map((s) => (
+                      <label key={s.id}>
+                        <input
+                          type="checkbox"
+                          checked={draft.students.includes(s.id)}
+                          onChange={(e) => change({
+                            students: e.target.checked
+                              ? [...draft.students, s.id]
+                              : draft.students.filter((id) => id !== s.id),
+                          })}
+                        />{' '}
+                        {s.username}
+                      </label>
+                    ))}
+                  </>
+                )}
+              </fieldset>
+            )
+          })}
         </fieldset>
         {draft.questions.map((q, i) => (
           <fieldset className="editor-question" key={i}>

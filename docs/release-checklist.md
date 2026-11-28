@@ -2,7 +2,7 @@
 
 ## Before pilot
 
-- [ ] Apply `supabase/migrations/202611240001_pdf_library.sql` and `supabase/migrations/202611280001_exam_workflows.sql` in order in the intended Supabase project.
+- [ ] Apply `supabase/migrations/202611240001_pdf_library.sql`, `supabase/migrations/202611280001_exam_workflows.sql`, and `supabase/migrations/202611280002_course_sections.sql` in order in the intended Supabase project.
 - [ ] Create test lecturer/student Auth accounts and matching `public.profiles` rows with unique usernames.
 - [ ] Confirm the `exam-pdfs` bucket is private and the service-only key is configured in the backend host secrets.
 - [ ] Deploy frontend and API on the same origin, proxy `/api` to the Node service, enable HTTPS, and confirm `/api/health`.

@@ -95,6 +95,7 @@ function CourseView({
   )
   const exam = examId ? examResource.data : undefined
   const [username, setUsername] = useState('')
+  const [section, setSection] = useState('A')
   const [title, setTitle] = useState('')
   const roster = useResource<Roster>('/courses/' + cid, refresh)
   const path = '/lecturer/courses/' + cid + '/exams'
@@ -136,14 +137,14 @@ function CourseView({
           <div className="lecturer-card enrollment-card">
             <h3>Enrollment</h3>
             <p>
-              {roster.data?.students.map((s) => s.username).join(', ') ||
+              {roster.data?.students.map((s) => `${s.username} (Section ${s.section})`).join(', ') ||
                 'No enrolled students.'}
             </p>
             <form
               onSubmit={(e) => {
                 e.preventDefault()
                 void run(async () => {
-                  await api('/courses/' + cid + '/enroll', 'POST', { username })
+                  await api('/courses/' + cid + '/enroll', 'POST', { username, section })
                   setUsername('')
                   reload((n) => n + 1)
                 })
@@ -156,6 +157,12 @@ function CourseView({
                   value={username}
                   onChange={(e) => setUsername(e.target.value)}
                 />
+              </label>
+              <label>
+                Section
+                <select value={section} onChange={(e) => setSection(e.target.value)}>
+                  {['A', 'B', 'C', 'D'].map((value) => <option key={value} value={value}>Section {value}</option>)}
+                </select>
               </label>
               <button disabled={busy}>Enroll student</button>
             </form>

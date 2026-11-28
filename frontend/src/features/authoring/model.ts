@@ -30,7 +30,7 @@ export type Exam = {
 }
 export type Course = { id: number; name: string }
 export type Roster = Course & {
-  students: { id: number; username: string }[]
+  students: { id: number; username: string; section: string }[]
   labels: { kind: string; name: string }[]
 }
 
