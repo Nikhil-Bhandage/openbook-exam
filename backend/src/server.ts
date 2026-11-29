@@ -337,11 +337,13 @@ app.post('/api/student/exams/:examId/start',async(request,reply)=>{
 })
 app.post('/api/student/exams/:examId/tab-switches',async(request,reply)=>{
   const user=await currentUser(request);requireRole(user,'student');const {examId}=request.params as {examId:string}
+  const eventType=(request.body as {event_type?:string}|undefined)?.event_type??'tab_switch'
+  if(eventType!=='tab_switch'&&eventType!=='fullscreen_exit')return reply.code(422).send({detail:'Invalid exam activity event'})
   const exam=await studentExam(examId,user.id);if(!exam?.published)return reply.code(404).send({detail:'Exam not found'})
   const {data:attempt,error:attemptError}=await supabase.from('attempts').select('id,deadline,final_reason').eq('exam_id',examId).eq('student_id',user.id).maybeSingle()
   if(attemptError)throw attemptError
   if(!attempt||attempt.final_reason||Date.now()>=Date.parse(attempt.deadline))return reply.code(409).send({detail:'No active exam attempt'})
-  const {data,error}=await supabase.from('exam_tab_switch_events').insert({exam_id:Number(examId),attempt_id:attempt.id,student_id:user.id}).select('id,occurred_at').single()
+  const {data,error}=await supabase.from('exam_tab_switch_events').insert({exam_id:Number(examId),attempt_id:attempt.id,student_id:user.id,event_type:eventType}).select('id,occurred_at').single()
   if(error)throw error
   return reply.code(201).send(data)
 })
@@ -658,24 +660,24 @@ app.get('/api/lecturer/exams/:examId/tab-switches',async(request,reply)=>{
   const exam=await lecturerExam(examId,user.id);if(!exam)return reply.code(404).send({detail:'Exam not found'})
   const [attemptsResult,eventsResult]=await Promise.all([
     supabase.from('attempts').select('student_id').eq('exam_id',examId).not('final_reason','is',null),
-    supabase.from('exam_tab_switch_events').select('student_id,occurred_at').eq('exam_id',examId).order('occurred_at',{ascending:false}),
+    supabase.from('exam_tab_switch_events').select('student_id,occurred_at,event_type').eq('exam_id',examId).order('occurred_at',{ascending:false}),
   ])
   if(attemptsResult.error)throw attemptsResult.error
   if(eventsResult.error)throw eventsResult.error
   const completedIds=new Set((attemptsResult.data??[]).map((attempt:any)=>attempt.student_id))
-  const counts=new Map<string,{count:number;last_occurred_at:string|null}>([...completedIds].map((id)=>[id,{count:0,last_occurred_at:null}]))
+  const counts=new Map<string,{tab_switches:number;fullscreen_exits:number}>([...completedIds].map((id)=>[id,{tab_switches:0,fullscreen_exits:0}]))
   for(const event of eventsResult.data??[]){
     const entry=counts.get(event.student_id)
     if(!entry)continue
-    entry.count++
-    if(!entry.last_occurred_at)entry.last_occurred_at=event.occurred_at
+    if(event.event_type==='fullscreen_exit')entry.fullscreen_exits++
+    else entry.tab_switches++
     counts.set(event.student_id,entry)
   }
   const studentIds=[...completedIds]
   const {data:profiles, error:profileError}=studentIds.length?await supabase.from('profiles').select('id,username').in('id',studentIds):{data:[],error:null}
   if(profileError)throw profileError
   const usernames=new Map((profiles??[]).map((profile:any)=>[profile.id,profile.username]))
-  return {students:[...counts].map(([id,activity])=>({student:usernames.get(id)??'Student',...activity})).sort((a,b)=>b.count-a.count||a.student.localeCompare(b.student))}
+  return {students:[...counts].map(([id,activity])=>({student:usernames.get(id)??'Student',...activity})).sort((a,b)=>(b.tab_switches+b.fullscreen_exits)-(a.tab_switches+a.fullscreen_exits)||a.student.localeCompare(b.student))}
 })
 app.get('/api/lecturer/exams/:examId/tab-switches/stream',async(request,reply)=>{
   const user=await currentUser(request);requireRole(user,'lecturer');const {examId}=request.params as {examId:string}

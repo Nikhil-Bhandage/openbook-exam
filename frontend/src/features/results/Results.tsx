@@ -28,7 +28,7 @@ type Feedback = {
 }
 type Result = { status: string; released: boolean; feedback?: Feedback }
 type Group = { name: string; correct: number; total: number }
-type TabSwitchFeed = { students: { student: string; count: number; last_occurred_at: string | null }[] }
+type TabSwitchFeed = { students: { student: string; tab_switches: number; fullscreen_exits: number }[] }
 type Overview = {
   title: string
   version: number
@@ -242,14 +242,14 @@ export function LecturerResults({
           <p>Published version {data.version}</p>
           <section className="tab-switch-activity" aria-labelledby="tab-switch-heading">
             <h3 id="tab-switch-heading">Exam tab activity</h3>
-            <p className="muted">Counts update when a student submits or their attempt ends. Hiding the page can also happen when switching apps or minimizing; this is not proof of misconduct.</p>
+            <p className="muted">Counts update when a student submits or their attempt ends. Switching apps, minimizing, and browser behavior can trigger these signals; they are not proof of misconduct.</p>
             {activity.error && <p role="alert">Could not load tab activity: {activity.error}</p>}
             {activity.data?.students.length ? (
               <>
                 <p role="status">Completed students and their tab-switch counts:</p>
                 <ul>
                   {activity.data.students.map((student) => (
-                    <li key={student.student}><strong>{student.student}</strong>: {student.count} tab switch{student.count === 1 ? '' : 'es'}</li>
+                    <li key={student.student}><strong>{student.student}</strong>: {student.tab_switches} tab switch{student.tab_switches === 1 ? '' : 'es'} · {student.fullscreen_exits} fullscreen exit{student.fullscreen_exits === 1 ? '' : 's'}</li>
                   ))}
                 </ul>
               </>

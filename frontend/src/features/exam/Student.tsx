@@ -96,7 +96,7 @@ function ExamDetails({ id, back }: { id: number; back: () => void }) {
           <h1>{data.title}</h1>
           <StudentResult eid={id} />
           <ExamRules exam={data} />
-          <p className="muted">OpenBook requests fullscreen and warns if you switch away. Your browser may still allow tab or app switching.</p>
+          <p className="muted">OpenBook requests fullscreen. Tab switches and exits from fullscreen are recorded separately; if fullscreen ends, use the Return to fullscreen button. Browser behavior can also trigger these signals.</p>
           {data.pre_release && data.availability === 'upcoming' && (
             <Resources path={path + '/references'} />
           )}

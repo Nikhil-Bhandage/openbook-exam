@@ -6,6 +6,7 @@ import { Calculator } from './Calculator'
 import { Resources } from '../references/Resources'
 
 type Response = { answer: number | string | null; flagged: boolean; work?: string }
+type ExamActivityType = 'tab_switch' | 'fullscreen_exit'
 type Attempt = {
   id: number
   deadline: string
@@ -18,6 +19,15 @@ type Attempt = {
   questions: { type: 'mcq' | 'numerical' | 'written'; stem: string; options: string[]; points: number }[]
 }
 type Edit = { path: string; data: Response | { scratchpad: string } }
+
+function reportExamActivity(path: string, eventType: ExamActivityType) {
+  void fetch('/api' + path + '/tab-switches', {
+    method: 'POST',
+    headers: { 'X-OpenBook-Request': '1', 'Content-Type': 'application/json' },
+    body: JSON.stringify({ event_type: eventType }),
+    keepalive: true,
+  }).catch(() => {})
+}
 
 export function AttemptWorkspace({
   path,
@@ -90,9 +100,11 @@ function Workspace({
   const [status, setStatus] = useState('Saved')
   const [receipt, setReceipt] = useState(initial.final_reason ? initial : null)
   const [tabSwitchWarning, setTabSwitchWarning] = useState(false)
+  const [fullscreenRequired, setFullscreenRequired] = useState(false)
   const [submitting, setSubmitting] = useState(false)
   const leftExamTab = useRef(false)
   const submissionStarted = useRef(false)
+  const wasFullscreen = useRef(Boolean(document.fullscreenElement))
   const { run, error } = useAction()
   const revision = useRef(initial.revision)
   const edits = useRef(new Map<string, Edit>())
@@ -108,19 +120,30 @@ function Workspace({
       if (document.visibilityState === 'hidden') {
         if (leftExamTab.current || receipt || submissionStarted.current) return
         leftExamTab.current = true
-        void fetch('/api' + path + '/tab-switches', {
-          method: 'POST',
-          headers: { 'X-OpenBook-Request': '1', 'Content-Type': 'application/json' },
-          body: '{}',
-          keepalive: true,
-        }).catch(() => {})
+        reportExamActivity(path, 'tab_switch')
       } else if (leftExamTab.current) {
         leftExamTab.current = false
         if (!receipt && !submissionStarted.current) setTabSwitchWarning(true)
       }
     }
+    function onFullscreenChange() {
+      if (document.fullscreenElement) {
+        wasFullscreen.current = true
+        setFullscreenRequired(false)
+        return
+      }
+      if (!wasFullscreen.current) return
+      wasFullscreen.current = false
+      if (receipt || submissionStarted.current) return
+      setFullscreenRequired(true)
+      reportExamActivity(path, 'fullscreen_exit')
+    }
     document.addEventListener('visibilitychange', onVisibilityChange)
-    return () => document.removeEventListener('visibilitychange', onVisibilityChange)
+    document.addEventListener('fullscreenchange', onFullscreenChange)
+    return () => {
+      document.removeEventListener('visibilitychange', onVisibilityChange)
+      document.removeEventListener('fullscreenchange', onFullscreenChange)
+    }
   }, [path, receipt])
   useEffect(() => {
     if (receipt) return
@@ -199,6 +222,7 @@ function Workspace({
   }
   const response = responses[index] ?? { answer: null, flagged: false }
   const disabled = !remaining || submitting
+  const inputsDisabled = disabled || fullscreenRequired
   const answered = Object.values(responses).filter(
     (r) => r.answer !== null,
   ).length
@@ -253,10 +277,16 @@ function Workspace({
           </span>
         </div>
       </header>
-      {tabSwitchWarning && (
+      {(tabSwitchWarning || fullscreenRequired) && (
         <div className="exam-tab-warning" role="alert">
-          <p>You switched away from the exam. Please stay on this tab until you submit. Your saved answers are still here.</p>
-          <button className="button-secondary" onClick={() => setTabSwitchWarning(false)}>Continue exam</button>
+          <p>
+            {tabSwitchWarning && 'You switched away from the exam. Your saved answers are still here. '}
+            {fullscreenRequired && 'Fullscreen ended. Return to fullscreen to continue answering.'}
+          </p>
+          {fullscreenRequired && <button className="button-secondary" onClick={() => {
+            void document.documentElement.requestFullscreen().catch(() => setFullscreenRequired(true))
+          }}>Return to fullscreen</button>}
+          {tabSwitchWarning && <button className="button-secondary" onClick={() => setTabSwitchWarning(false)}>Continue exam</button>}
         </div>
       )}
       {status.startsWith('Save failed') && (
@@ -318,7 +348,7 @@ function Workspace({
         <div className="question-panel">
           <article className="question-body">
             {question && (
-              <fieldset className="question-fieldset" disabled={disabled}>
+              <fieldset className="question-fieldset" disabled={inputsDisabled}>
                   <legend>Question {index + 1} <span>of {total} · {question.points} point{question.points === 1 ? '' : 's'}</span></legend>
                 <p className="question-stem">{question.stem}</p>
                 {question.type === 'mcq' ? <>
@@ -412,7 +442,7 @@ function Workspace({
             <div hidden={scratchTool !== 'text'}>
               <label>
                 Exam notes
-                <textarea maxLength={12000} value={scratchpad} disabled={disabled}
+                <textarea maxLength={12000} value={scratchpad} disabled={inputsDisabled}
                   placeholder="Write calculations or notes here…"
                   onChange={(e) => {
                     setScratchpad(e.target.value)
@@ -424,7 +454,7 @@ function Workspace({
               </label>
               <p className="muted scratch-hint">Notes save automatically and are available across questions.</p>
             </div>
-            <div hidden={scratchTool !== 'draw'}><Sketchpad disabled={disabled} /></div>
+            <div hidden={scratchTool !== 'draw'}><Sketchpad disabled={inputsDisabled} /></div>
           </div>
         </aside>
       </div>
