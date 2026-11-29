@@ -28,7 +28,7 @@ type Feedback = {
 }
 type Result = { status: string; released: boolean; feedback?: Feedback }
 type Group = { name: string; correct: number; total: number }
-type TabSwitchFeed = { events: { id: number; student: string; occurred_at: string }[] }
+type TabSwitchFeed = { students: { student: string; count: number; last_occurred_at: string | null }[] }
 type Overview = {
   title: string
   version: number
@@ -222,11 +222,15 @@ export function LecturerResults({
     root + '?offset=' + offset,
     refresh,
   )
-  const activity = useResource<TabSwitchFeed>(root + '/tab-switches', activityRefresh)
+  const activity = useResource<TabSwitchFeed>(`/lecturer/exams/${eid}/tab-switches`, activityRefresh)
   useEffect(() => {
-    const timer = window.setInterval(() => reloadActivity((n) => n + 1), 5000)
-    return () => window.clearInterval(timer)
-  }, [])
+    const stream = new EventSource(`/api/lecturer/exams/${eid}/tab-switches/stream`)
+    stream.addEventListener('attempt-completed', () => {
+      reload((n) => n + 1)
+      reloadActivity((n) => n + 1)
+    })
+    return () => stream.close()
+  }, [eid])
   return (
     <section className="results-dashboard">
       <button onClick={back}>Back to exam</button>
@@ -238,19 +242,19 @@ export function LecturerResults({
           <p>Published version {data.version}</p>
           <section className="tab-switch-activity" aria-labelledby="tab-switch-heading">
             <h3 id="tab-switch-heading">Exam tab activity</h3>
-            <p className="muted">This records when the exam page becomes hidden. Switching apps, minimizing, or browser behavior can also trigger it; it is not proof of misconduct.</p>
-            {activity.error && <p role="alert">Could not refresh tab activity: {activity.error}</p>}
-            {activity.data?.events.length ? (
+            <p className="muted">Counts update when a student submits or their attempt ends. Hiding the page can also happen when switching apps or minimizing; this is not proof of misconduct.</p>
+            {activity.error && <p role="alert">Could not load tab activity: {activity.error}</p>}
+            {activity.data?.students.length ? (
               <>
-                <p role="status">{activity.data.events.length} recent leave event{activity.data.events.length === 1 ? '' : 's'} (refreshes every 5 seconds)</p>
+                <p role="status">Completed students and their tab-switch counts:</p>
                 <ul>
-                  {activity.data.events.slice(0, 10).map((event) => (
-                    <li key={event.id}><strong>{event.student}</strong> left the exam page at {new Date(event.occurred_at).toLocaleString()}</li>
+                  {activity.data.students.map((student) => (
+                    <li key={student.student}><strong>{student.student}</strong>: {student.count} tab switch{student.count === 1 ? '' : 'es'}</li>
                   ))}
                 </ul>
               </>
             ) : activity.data ? (
-              <p role="status">No tab switches reported for this exam.</p>
+              <p role="status">No students have completed an attempt yet.</p>
             ) : !activity.error ? (
               <p role="status">Loading exam tab activity…</p>
             ) : null}
@@ -286,7 +290,7 @@ export function LecturerResults({
               {data.release_block && <p>{data.release_block}</p>}
             </>
           )}
-          <button onClick={() => reload((n) => n + 1)}>Refresh results</button>
+          <button onClick={() => { reload((n) => n + 1); reloadActivity((n) => n + 1) }}>Refresh results</button>
           {error && <p role="alert">{error}</p>}
           <dialog ref={dialog} aria-labelledby="release-heading">
             <h3 id="release-heading">

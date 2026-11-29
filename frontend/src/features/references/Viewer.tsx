@@ -122,6 +122,8 @@ export function Viewer({
   const [outline, setOutline] = useState<Outline>([])
   const [sidebar, setSidebar] = useState('')
   const [expanded, setExpanded] = useState(false)
+  const navigationPage = navigation?.page
+  const navigationSequence = navigation?.sequence
   const requestedPage = useEffectEvent(() => navigation?.page ?? 1)
   const expandedButton = useRef<HTMLButtonElement>(null)
 
@@ -211,9 +213,9 @@ export function Viewer({
 
   useEffect(() => {
     const viewer = instance.current?.viewer
-    if (navigation && viewer?.getPageView(navigation.page - 1))
-      viewer.scrollPageIntoView({ pageNumber: navigation.page })
-  }, [navigation])
+    if (navigationPage !== undefined && viewer?.getPageView(navigationPage - 1))
+      viewer.scrollPageIntoView({ pageNumber: navigationPage })
+  }, [navigationPage, navigationSequence])
 
   useEffect(() => {
     if (!expanded) return

@@ -1,12 +1,20 @@
 import cors from '@fastify/cors'
 import cookie from '@fastify/cookie'
 import Fastify from 'fastify'
+import type { ServerResponse } from 'node:http'
 import { currentUser, requireRole } from './auth.js'
 import { config } from './config.js'
 import { cleanTitle, extractPdfPages, isPdf, PDF_BUCKET, storagePath } from './pdf.js'
 import { supabase, supabaseAuth, supabaseSignup } from './supabase.js'
 
 const app = Fastify({ logger: true, bodyLimit: config.pdfMaxBytes })
+const examActivityClients = new Map<number, Set<ServerResponse>>()
+
+function notifyExamAttemptCompleted(examId: number) {
+  for (const response of examActivityClients.get(examId) ?? []) {
+    response.write('event: attempt-completed\ndata: {}\n\n')
+  }
+}
 
 await app.register(cors, {
   origin: config.frontendOrigins,
@@ -102,7 +110,18 @@ app.post('/api/register', async (request, reply) => {
   if (usernameError) throw usernameError
   if (existing) return reply.code(409).send({ detail: 'That username is already taken.' })
   const { data, error } = await supabaseSignup.auth.signUp({ email, password })
-  if (error || !data.user) return reply.code(400).send({ detail: 'Could not create the account. Check the email or try again.' })
+  if (error || !data.user) {
+    const code = error?.code ?? ''
+    const message = error?.message.toLowerCase() ?? ''
+    request.log.warn({ status: error?.status, code }, 'Student signup rejected by Supabase Auth')
+    if (code === 'signup_disabled') return reply.code(403).send({ detail: 'Student sign-up is disabled in Supabase. In the Supabase dashboard, open Authentication → Settings and enable new user sign-ups.' })
+    if (code === 'email_exists' || code === 'user_already_exists') return reply.code(409).send({ detail: 'An account with that email may already exist. Sign in or use a different email.' })
+    if (code === 'over_email_send_rate_limit' || code === 'email_rate_limit_exceeded') return reply.code(429).send({ detail: 'Supabase has reached its email sending limit. Wait before trying again. For frequent testing, configure custom SMTP in Supabase Authentication settings.' })
+    if (error?.status === 429 || code.includes('rate_limit')) return reply.code(429).send({ detail: 'Supabase is temporarily limiting sign-up attempts from this network. Wait a few minutes before trying once more.' })
+    if (message.includes('password') || code.includes('password')) return reply.code(422).send({ detail: 'Supabase rejected that password. Choose a stronger password and try again.' })
+    if (message.includes('email') || code.includes('email')) return reply.code(422).send({ detail: 'Supabase rejected that email address. Check it and try again.' })
+    return reply.code(400).send({ detail: 'Supabase could not create the account. Check that email sign-up is enabled in Authentication settings, then try again.' })
+  }
   if (!data.user.identities?.length) return reply.code(409).send({ detail: 'An account with those details may already exist.' })
   const { error: profileError } = await supabase.from('profiles').insert({ id: data.user.id, role: 'student', display_name: displayName, username })
   if (profileError) {
@@ -204,6 +223,12 @@ app.get('/api/lecturer/exams/:examId', async (request,reply)=>{
   const course=await courseByApiId(String((await supabase.from('courses').select('api_id').eq('id',exam.course_id).single()).data?.api_id ?? ''))
   if(!course || course.lecturer_id!==user.id)return reply.code(404).send({detail:'Exam not found'})
   const frozen=!!exam.published && Date.parse(exam.published.opens_at ?? '9999-12-31')<=Date.now()
+  if(exam.published){
+    const {data:assignments,error}=await supabase.from('exam_assignments').select('profiles(api_id)').eq('exam_id',examId)
+    if(error)throw error
+    const students=(assignments??[]).map((row:any)=>row.profiles.api_id)
+    return {...exam,draft:{...exam.draft,students},published:{...exam.published,students},frozen}
+  }
   return {...exam, frozen}
 })
 
@@ -325,7 +350,7 @@ async function finalizeAttempt(attempt:any,d:any,reason:'submitted'|'expired'){
   const score=hasManual?null:(d.questions??[]).reduce((n:number,q:any,i:number)=>n+(attempt.responses?.[i]?.answer===q.correct?questionPoints(q):0),0)
   const {data,error}=await supabase.from('attempts').update({final_reason:reason,finalized_at:new Date().toISOString(),score,revision:attempt.revision+1}).eq('id',attempt.id).eq('revision',attempt.revision).is('final_reason',null).select('*').maybeSingle()
   if(error)throw error
-  if(data)return attemptShape(data,d)
+  if(data){notifyExamAttemptCompleted(Number(attempt.exam_id));return attemptShape(data,d)}
   const latest=await supabase.from('attempts').select('*').eq('id',attempt.id).single();if(latest.error)throw latest.error
   if(latest.data.final_reason)return attemptShape(latest.data,d)
   return finalizeAttempt(latest.data,d,reason)
@@ -583,6 +608,31 @@ function feedback(attempt:any,d:any,lecturer=true){
   return {score,maximum,percentage:score===null?null:maximum?Math.round(100*score/maximum):0,correct:questions.filter((q:any)=>q.type==='mcq'&&q.outcome==='correct').length,incorrect:questions.filter((q:any)=>q.type==='mcq'&&q.outcome==='incorrect').length,unanswered:questions.filter((q:any)=>q.selected===null).length,questions}
 }
 async function lecturerExam(examId:string,userId:string){const exam=await examByApiId(examId);if(!exam)return null;const {data,error}=await supabase.from('courses').select('lecturer_id').eq('id',exam.course_id).single();if(error||data?.lecturer_id!==userId)return null;return exam}
+app.post('/api/lecturer/exams/:examId/assignments',async(request,reply)=>{
+  const user=await currentUser(request);requireRole(user,'lecturer')
+  const {examId}=request.params as {examId:string};const exam=await lecturerExam(examId,user.id)
+  if(!exam?.published)return reply.code(404).send({detail:'Published exam not found'})
+  const opensAt=Date.parse(exam.published.opens_at??'');const closesAt=Date.parse(exam.published.closes_at??'')
+  if(!Number.isFinite(opensAt)||!Number.isFinite(closesAt)||Date.now()<opensAt||Date.now()>=closesAt)return reply.code(409).send({detail:'Students can be added here only while the published exam is open.'})
+  const body=request.body as {students?:number[]}|undefined
+  const studentIds=body?.students
+  if(!Array.isArray(studentIds)||!studentIds.length||studentIds.some((id)=>!Number.isInteger(Number(id))||Number(id)<1)||new Set(studentIds.map(Number)).size!==studentIds.length)return reply.code(422).send({detail:'Select at least one valid student.'})
+  const {data:profiles,error:profileError}=await supabase.from('profiles').select('id,api_id,role').in('api_id',studentIds.map(Number))
+  if(profileError)throw profileError
+  if(profiles.length!==studentIds.length||profiles.some((profile:any)=>profile.role!=='student'))return reply.code(422).send({detail:'One or more selected student accounts could not be found.'})
+  const {data:enrolled,error:enrolmentError}=await supabase.from('course_enrolments').select('student_id').eq('course_id',exam.course_id).in('student_id',profiles.map((profile:any)=>profile.id))
+  if(enrolmentError)throw enrolmentError
+  if((enrolled??[]).length!==profiles.length)return reply.code(422).send({detail:'Enroll every selected student in this course first.'})
+  const {data:existing,error:existingError}=await supabase.from('exam_assignments').select('student_id').eq('exam_id',examId)
+  if(existingError)throw existingError
+  const existingIds=new Set((existing??[]).map((assignment:any)=>assignment.student_id))
+  const additions=profiles.filter((profile:any)=>!existingIds.has(profile.id))
+  if(additions.length){
+    const {error}=await supabase.from('exam_assignments').upsert(additions.map((profile:any)=>({exam_id:Number(examId),student_id:profile.id})),{onConflict:'exam_id,student_id',ignoreDuplicates:true})
+    if(error)throw error
+  }
+  return {added:additions.length}
+})
 app.get('/api/lecturer/exams/:examId/results',async(request,reply)=>{
   const user=await currentUser(request);requireRole(user,'lecturer');const {examId}=request.params as {examId:string};const exam=await lecturerExam(examId,user.id);if(!exam)return reply.code(404).send({detail:'Exam not found'})
   const d=exam.published;if(!d)return reply.code(409).send({detail:'Exam has not been published'})
@@ -606,13 +656,42 @@ app.get('/api/lecturer/exams/:examId/results',async(request,reply)=>{
 app.get('/api/lecturer/exams/:examId/tab-switches',async(request,reply)=>{
   const user=await currentUser(request);requireRole(user,'lecturer');const {examId}=request.params as {examId:string}
   const exam=await lecturerExam(examId,user.id);if(!exam)return reply.code(404).send({detail:'Exam not found'})
-  const {data,error}=await supabase.from('exam_tab_switch_events').select('id,student_id,occurred_at').eq('exam_id',examId).order('occurred_at',{ascending:false}).limit(100)
-  if(error)throw error
-  const studentIds=[...new Set(data.map((event:any)=>event.student_id))]
+  const [attemptsResult,eventsResult]=await Promise.all([
+    supabase.from('attempts').select('student_id').eq('exam_id',examId).not('final_reason','is',null),
+    supabase.from('exam_tab_switch_events').select('student_id,occurred_at').eq('exam_id',examId).order('occurred_at',{ascending:false}),
+  ])
+  if(attemptsResult.error)throw attemptsResult.error
+  if(eventsResult.error)throw eventsResult.error
+  const completedIds=new Set((attemptsResult.data??[]).map((attempt:any)=>attempt.student_id))
+  const counts=new Map<string,{count:number;last_occurred_at:string|null}>([...completedIds].map((id)=>[id,{count:0,last_occurred_at:null}]))
+  for(const event of eventsResult.data??[]){
+    const entry=counts.get(event.student_id)
+    if(!entry)continue
+    entry.count++
+    if(!entry.last_occurred_at)entry.last_occurred_at=event.occurred_at
+    counts.set(event.student_id,entry)
+  }
+  const studentIds=[...completedIds]
   const {data:profiles, error:profileError}=studentIds.length?await supabase.from('profiles').select('id,username').in('id',studentIds):{data:[],error:null}
   if(profileError)throw profileError
   const usernames=new Map((profiles??[]).map((profile:any)=>[profile.id,profile.username]))
-  return {events:data.map((event:any)=>({id:event.id,student:usernames.get(event.student_id)??'Student',occurred_at:event.occurred_at}))}
+  return {students:[...counts].map(([id,activity])=>({student:usernames.get(id)??'Student',...activity})).sort((a,b)=>b.count-a.count||a.student.localeCompare(b.student))}
+})
+app.get('/api/lecturer/exams/:examId/tab-switches/stream',async(request,reply)=>{
+  const user=await currentUser(request);requireRole(user,'lecturer');const {examId}=request.params as {examId:string}
+  const exam=await lecturerExam(examId,user.id);if(!exam)return reply.code(404).send({detail:'Exam not found'})
+  const id=Number(examId);const response=reply.raw
+  reply.hijack()
+  response.writeHead(200,{'Content-Type':'text/event-stream; charset=utf-8','Cache-Control':'no-cache, no-transform','Connection':'keep-alive','X-Accel-Buffering':'no'})
+  response.write(': connected\n\n')
+  const clients=examActivityClients.get(id)??new Set<ServerResponse>()
+  clients.add(response);examActivityClients.set(id,clients)
+  const heartbeat=setInterval(()=>response.write(': keep-alive\n\n'),20_000)
+  heartbeat.unref()
+  response.on('close',()=>{
+    clearInterval(heartbeat);clients.delete(response)
+    if(!clients.size)examActivityClients.delete(id)
+  })
 })
 app.get('/api/lecturer/exams/:examId/results/attempts/:attemptId',async(request,reply)=>{
   const user=await currentUser(request);requireRole(user,'lecturer');const {examId,attemptId}=request.params as {examId:string;attemptId:string};const exam=await lecturerExam(examId,user.id)
