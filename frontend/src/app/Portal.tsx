@@ -13,6 +13,10 @@ export function Portal() {
   const [sessionCheck, setSessionCheck] = useState(0)
   const [username, setUsername] = useState('')
   const [password, setPassword] = useState('')
+  const [email, setEmail] = useState('')
+  const [displayName, setDisplayName] = useState('')
+  const [creatingAccount, setCreatingAccount] = useState(false)
+  const [accountNotice, setAccountNotice] = useState('')
   const { run, busy, error } = useAction()
   useEffect(() => {
     let live = true
@@ -90,11 +94,21 @@ export function Portal() {
             <Icon name="book" className="sign-in-illustration" />
           </aside>
           <section className="sign-in">
-            <h1>Sign in</h1>
+            <h1>{creatingAccount ? 'Create student account' : 'Sign in'}</h1>
             <form
               onSubmit={(e) => {
                 e.preventDefault()
                 void run(async () => {
+                  setAccountNotice('')
+                  if (creatingAccount) {
+                    const created = await api<User & { needs_email_confirmation?: boolean; message?: string }>('/register', 'POST', {
+                      email, username, display_name: displayName, password,
+                    })
+                    setPassword('')
+                    if (created.id) setUser({ id: created.id, role: 'student', username: created.username })
+                    else setAccountNotice(created.message || 'Check your email to confirm your account, then sign in.')
+                    return
+                  }
                   const u = await api<User>('/login', 'POST', {
                     username,
                     password,
@@ -104,11 +118,17 @@ export function Portal() {
                 })
               }}
             >
+              {creatingAccount && <>
+                <label>Display name<input required maxLength={120} autoComplete="name" value={displayName} onChange={(e) => setDisplayName(e.target.value)} /></label>
+                <label>Email<input required type="email" maxLength={320} autoComplete="email" value={email} onChange={(e) => setEmail(e.target.value)} /></label>
+              </>}
               <label>
                 Username
                 <input
                   required
                   autoComplete="username"
+                  minLength={creatingAccount ? 3 : undefined}
+                  maxLength={40}
                   value={username}
                   onChange={(e) => setUsername(e.target.value)}
                 />
@@ -118,13 +138,20 @@ export function Portal() {
                 <input
                   required
                   type="password"
-                  autoComplete="current-password"
+                  autoComplete={creatingAccount ? 'new-password' : 'current-password'}
+                  minLength={creatingAccount ? 8 : undefined}
+                  maxLength={128}
                   value={password}
                   onChange={(e) => setPassword(e.target.value)}
                 />
               </label>
-              <button disabled={busy}>{busy ? 'Signing in…' : 'Sign in'}<Icon name="right" /></button>
+              <button disabled={busy}>{busy ? (creatingAccount ? 'Creating account…' : 'Signing in…') : (creatingAccount ? 'Create student account' : 'Sign in')}<Icon name="right" /></button>
             </form>
+            <button className="button-quiet" type="button" onClick={() => { setCreatingAccount((value) => !value); setAccountNotice('') }}>
+              {creatingAccount ? 'Already have an account? Sign in' : 'Create a student account'}
+            </button>
+            {creatingAccount && <p className="muted">Student accounts are enrolled in a course and section by a lecturer. Lecturer accounts are managed by the institution.</p>}
+            {accountNotice && <p role="status">{accountNotice}</p>}
             {error && <p role="alert">{error}</p>}
             <Diagnostics />
           </section>

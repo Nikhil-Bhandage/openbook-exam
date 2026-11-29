@@ -15,7 +15,7 @@ Phase 5A targets main with deterministic grading, release and analytics. Phase 5
 | [P5-04 — Secure result release workflow](https://github.com/PKgamerzop/openbook-exam/issues/54) | 03 | Idempotent version-scoped release after close and complete grading |
 | [P5-05 — Student results and feedback](https://github.com/PKgamerzop/openbook-exam/issues/55) | 04 | Private completion status and released assessment details |
 | [P5-06 — Exam, question and topic analytics](https://github.com/PKgamerzop/openbook-exam/issues/56) | 02 | Finalized counts, distribution and labeled question/topic accuracy |
-| [P5-07 — Optional AI provider infrastructure](https://github.com/PKgamerzop/openbook-exam/issues/57) | 00 | Disabled default, local mock, bounded validated OpenAI adapter |
+| [P5-07 — Optional AI provider infrastructure](https://github.com/PKgamerzop/openbook-exam/issues/57) | 00 | Disabled default, local mock, bounded validated AI provider adapter |
 | [P5-08 — AI scenario-design assistance](https://github.com/PKgamerzop/openbook-exam/issues/58) | 07 | Suggestions use explicitly supplied authoring fields |
 | [P5-09 — AI question-quality review and lecturer approval](https://github.com/PKgamerzop/openbook-exam/issues/59) | 07 | Selected MCQ review and explicit draft edits |
 | [P5-10 — Lecturer UI and usability improvements](https://github.com/PKgamerzop/openbook-exam/issues/60) | 03–09 | Responsive results and authoring panels with browser evidence |

@@ -95,6 +95,7 @@ function CourseView({
   )
   const exam = examId ? examResource.data : undefined
   const [username, setUsername] = useState('')
+  const [section, setSection] = useState('A')
   const [title, setTitle] = useState('')
   const roster = useResource<Roster>('/courses/' + cid, refresh)
   const path = '/lecturer/courses/' + cid + '/exams'
@@ -136,14 +137,14 @@ function CourseView({
           <div className="lecturer-card enrollment-card">
             <h3>Enrollment</h3>
             <p>
-              {roster.data?.students.map((s) => s.username).join(', ') ||
+              {roster.data?.students.map((s) => `${s.username} (Section ${s.section})`).join(', ') ||
                 'No enrolled students.'}
             </p>
             <form
               onSubmit={(e) => {
                 e.preventDefault()
                 void run(async () => {
-                  await api('/courses/' + cid + '/enroll', 'POST', { username })
+                  await api('/courses/' + cid + '/enroll', 'POST', { username, section })
                   setUsername('')
                   reload((n) => n + 1)
                 })
@@ -156,6 +157,12 @@ function CourseView({
                   value={username}
                   onChange={(e) => setUsername(e.target.value)}
                 />
+              </label>
+              <label>
+                Section
+                <select value={section} onChange={(e) => setSection(e.target.value)}>
+                  {['A', 'B', 'C', 'D'].map((value) => <option key={value} value={value}>Section {value}</option>)}
+                </select>
               </label>
               <button disabled={busy}>Enroll student</button>
             </form>
@@ -172,6 +179,18 @@ function CourseView({
                   {x.title}
                 </button>
                 <span className="processing-status">{x.published_number ? 'Published' : 'Draft'}</span>
+                <button className="button-quiet" disabled={busy} aria-label={'Delete exam ' + x.title}
+                  onClick={() => {
+                    const published = x.published_number !== null
+                    const message = published
+                      ? `Delete the published exam “${x.title}”? It will be removed from assigned students. This cannot be undone.`
+                      : `Delete the unpublished draft “${x.title}”? This cannot be undone.`
+                    if (!window.confirm(message)) return
+                    void run(async () => {
+                      await api('/lecturer/exams/' + x.id, 'DELETE')
+                      reload((n) => n + 1)
+                    })
+                  }}>{x.published_number === null ? 'Delete draft' : 'Delete published'}</button>
               </div>
             ))}
             <form

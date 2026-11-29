@@ -5,7 +5,7 @@ import { Sketchpad } from './Sketchpad'
 import { Calculator } from './Calculator'
 import { Resources } from '../references/Resources'
 
-type Response = { answer: number | null; flagged: boolean }
+type Response = { answer: number | string | null; flagged: boolean; work?: string }
 type Attempt = {
   id: number
   deadline: string
@@ -15,7 +15,7 @@ type Attempt = {
   scratchpad: string
   final_reason: 'submitted' | 'expired' | null
   finalized_at: string | null
-  questions: { stem: string; options: string[] }[]
+  questions: { type: 'mcq' | 'numerical' | 'written'; stem: string; options: string[]; points: number }[]
 }
 type Edit = { path: string; data: Response | { scratchpad: string } }
 
@@ -90,7 +90,9 @@ function Workspace({
   const questionPane = useRef<HTMLElement>(null)
   const [status, setStatus] = useState('Saved')
   const [receipt, setReceipt] = useState(initial.final_reason ? initial : null)
+  const [tabSwitchWarning, setTabSwitchWarning] = useState(false)
   const [submitting, setSubmitting] = useState(false)
+  const leftExamTab = useRef(false)
   const { run, error } = useAction()
   const revision = useRef(initial.revision)
   const edits = useRef(new Map<string, Edit>())
@@ -101,6 +103,26 @@ function Workspace({
   const [remaining, setRemaining] = useState(
     Math.max(0, Math.ceil(budget / 1000)),
   )
+  useEffect(() => {
+    function onVisibilityChange() {
+      if (document.visibilityState === 'hidden') {
+        leftExamTab.current = true
+        if (!receipt) {
+          void fetch('/api' + path + '/tab-switches', {
+            method: 'POST',
+            headers: { 'X-OpenBook-Request': '1', 'Content-Type': 'application/json' },
+            body: '{}',
+            keepalive: true,
+          }).catch(() => {})
+        }
+      } else if (leftExamTab.current) {
+        leftExamTab.current = false
+        if (!receipt) setTabSwitchWarning(true)
+      }
+    }
+    document.addEventListener('visibilitychange', onVisibilityChange)
+    return () => document.removeEventListener('visibilitychange', onVisibilityChange)
+  }, [path, receipt])
   useEffect(() => {
     if (receipt) return
     const interval = window.setInterval(() => {
@@ -233,6 +255,12 @@ function Workspace({
           </span>
         </div>
       </header>
+      {tabSwitchWarning && (
+        <div className="exam-tab-warning" role="alert">
+          <p>You switched away from the exam. Please stay on this tab until you submit. Your saved answers are still here.</p>
+          <button className="button-secondary" onClick={() => setTabSwitchWarning(false)}>Continue exam</button>
+        </div>
+      )}
       {status.startsWith('Save failed') && (
         <div className="save-recovery">
           <button onClick={() => void flush()} disabled={disabled}>Retry saves</button>
@@ -293,8 +321,9 @@ function Workspace({
           <article className="question-body" ref={questionPane}>
             {question && (
               <fieldset className="question-fieldset" disabled={disabled}>
-                <legend>Question {index + 1} <span>of {total}</span></legend>
+                  <legend>Question {index + 1} <span>of {total} · {question.points} point{question.points === 1 ? '' : 's'}</span></legend>
                 <p className="question-stem">{question.stem}</p>
+                {question.type === 'mcq' ? <>
                 <p className="answer-instruction">Select one answer</p>
                 {question.options.map((option, i) => (
                   <label className="answer-option" key={i}>
@@ -305,6 +334,23 @@ function Workspace({
                     <Icon name="check" className="option-check" />
                   </label>
                 ))}
+                </> : question.type === 'numerical' ? (
+                  <>
+                  <label className="student-answer">Your numerical answer
+                    <input type="number" step="any" value={typeof response.answer === 'string' ? response.answer : ''}
+                      onChange={(e) => change({ answer: e.target.value === '' ? null : e.target.value })} />
+                  </label>
+                    <label className="student-answer">Show your working (optional)
+                      <textarea maxLength={12000} value={response.work ?? ''} placeholder="Write the calculation steps used to get your answer"
+                        onChange={(e) => change({ work: e.target.value })} />
+                    </label>
+                  </>
+                ) : (
+                  <label className="student-answer">Your written answer
+                    <textarea maxLength={12000} value={typeof response.answer === 'string' ? response.answer : ''}
+                      onChange={(e) => change({ answer: e.target.value === '' ? null : e.target.value })} />
+                  </label>
+                )}
                 <div className="question-actions">
                   <button className="button-quiet" disabled={response.answer === null}
                     onClick={() => change({ answer: null })}>Clear answer</button>

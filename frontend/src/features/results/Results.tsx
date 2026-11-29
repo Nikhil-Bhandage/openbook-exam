@@ -1,19 +1,26 @@
-import { useRef, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { api, useAction, useResource } from '../../app/api'
 
 type Question = {
   position: number
+  type: 'mcq' | 'numerical' | 'written'
   stem: string
   options: string[]
-  correct: number
-  selected: number | null
+  correct: number | null
+  selected: number | string | null
+  work?: string
   outcome: string
   explanation?: string
+  points: number
+  points_earned: number | null
+  manual_feedback: string
+  expected_answer?: string
+  rubric?: string
 }
 type Feedback = {
-  score: number
+  score: number | null
   maximum: number
-  percentage: number
+  percentage: number | null
   correct: number
   incorrect: number
   unanswered: number
@@ -21,6 +28,7 @@ type Feedback = {
 }
 type Result = { status: string; released: boolean; feedback?: Feedback }
 type Group = { name: string; correct: number; total: number }
+type TabSwitchFeed = { events: { id: number; student: string; occurred_at: string }[] }
 type Overview = {
   title: string
   version: number
@@ -65,9 +73,7 @@ function FeedbackDetails({ data }: { data: Feedback }) {
   return (
     <>
       <p>
-        <strong>
-          {data.score}/{data.maximum} ({data.percentage}%)
-        </strong>
+        <strong>{data.score === null ? 'Awaiting manual grading' : `${data.score}/${data.maximum} (${data.percentage}%)`}</strong>
       </p>
       <p>
         {data.correct} correct · {data.incorrect} incorrect · {data.unanswered}{' '}
@@ -77,13 +83,14 @@ function FeedbackDetails({ data }: { data: Feedback }) {
         {data.questions.map((q) => (
           <li key={q.position}>
             <h4>{q.stem}</h4>
-            <p>
-              Your answer:{' '}
-              {q.selected === null ? 'Unanswered' : q.options[q.selected]}
-            </p>
-            <p>Correct option: {q.options[q.correct]}</p>
+            <p>Your answer: {q.selected === null ? 'Unanswered' : q.type === 'mcq' ? q.options[Number(q.selected)] : q.selected}</p>
+            {q.type === 'mcq' && q.correct !== null && <p>Correct option: {q.options[q.correct]}</p>}
+            <p>Score: {q.points_earned ?? 'Not graded'} / {q.points}</p>
             <p>Outcome: {q.outcome}</p>
             {q.explanation && <p>{q.explanation}</p>}
+            {q.manual_feedback && <p>Lecturer feedback: {q.manual_feedback}</p>}
+            {q.expected_answer && <p><strong>Lecturer reference answer:</strong> {q.expected_answer}</p>}
+            {q.rubric && <p><strong>Marking rubric:</strong> {q.rubric}</p>}
           </li>
         ))}
       </ol>
@@ -119,13 +126,52 @@ export function StudentResult({ eid }: { eid: number }) {
   )
 }
 
-function AttemptDetail({ root, id }: { root: string; id: number }) {
-  const detail = useResource<Feedback>(root + '/attempts/' + id)
+function AttemptDetail({ root, id, locked, onSaved }: { root: string; id: number; locked: boolean; onSaved: () => void }) {
+  const [refresh, reload] = useState(0)
+  const detail = useResource<Feedback>(root + '/attempts/' + id, refresh)
   if (detail.error) return <p role="alert">{detail.error}</p>
   return detail.data ? (
-    <FeedbackDetails data={detail.data} />
+    <>
+      <FeedbackDetails data={detail.data} />
+      {detail.data.questions.some((q) => q.type !== 'mcq') && (locked ? <p className="muted">Grades are locked because results have already been released.</p> : <ManualGradeForm root={root} id={id} data={detail.data} onSaved={() => { reload((n) => n + 1); onSaved() }} />)}
+    </>
   ) : (
     <p role="status">Loading grades…</p>
+  )
+}
+
+function ManualGradeForm({ root, id, data, onSaved }: { root: string; id: number; data: Feedback; onSaved: () => void }) {
+  const [scores, setScores] = useState<Record<number, string>>(() => Object.fromEntries(data.questions.filter((q) => q.type !== 'mcq').map((q) => [q.position, q.points_earned === null ? '' : String(q.points_earned)])))
+  const [comments, setComments] = useState<Record<number, string>>(() => Object.fromEntries(data.questions.filter((q) => q.type !== 'mcq').map((q) => [q.position, q.manual_feedback])))
+  const { run, busy, error } = useAction()
+  const questions = data.questions.filter((q) => q.type !== 'mcq')
+  return (
+    <section className="manual-grading">
+      <h4>Manual grading</h4>
+      {questions.map((q) => (
+        <fieldset key={q.position}>
+          <legend>Question {q.position + 1} · {q.type}</legend>
+          <p><strong>Student response:</strong> {q.selected ?? 'No answer'}</p>
+          {q.type === 'numerical' && <p><strong>Student working:</strong><br />{q.work || 'No working submitted'}</p>}
+          {q.expected_answer && <p><strong>Suggested answer:</strong> {q.expected_answer}</p>}
+          {q.rubric && <p><strong>Marking rubric:</strong> {q.rubric}</p>}
+          <label>Points awarded (0–{q.points})
+            <input type="number" min="0" max={q.points} step="0.5" value={scores[q.position] ?? ''} required
+              onChange={(e) => setScores({ ...scores, [q.position]: e.target.value })} />
+          </label>
+          <label>Feedback for student
+            <textarea maxLength={4000} value={comments[q.position] ?? ''}
+              onChange={(e) => setComments({ ...comments, [q.position]: e.target.value })} />
+          </label>
+        </fieldset>
+      ))}
+      <button disabled={busy || questions.some((q) => scores[q.position] === '' || !Number.isFinite(Number(scores[q.position])) || Number(scores[q.position]) < 0 || Number(scores[q.position]) > q.points)}
+        onClick={() => void run(async () => {
+          await api(root + '/attempts/' + id + '/grade', 'PUT', { grades: questions.map((q) => ({ position: q.position, score: Number(scores[q.position]), feedback: comments[q.position] ?? '' })) })
+          onSaved()
+        })}>{busy ? 'Saving grades…' : 'Save manual grades'}</button>
+      {error && <p role="alert">{error}</p>}
+    </section>
   )
 }
 
@@ -167,6 +213,7 @@ export function LecturerResults({
 }) {
   const root = '/lecturer/exams/' + eid + '/results'
   const [refresh, reload] = useState(0)
+  const [activityRefresh, reloadActivity] = useState(0)
   const [offset, paginate] = useState(0)
   const [attempt, select] = useState<{ id: number; name: string }>()
   const dialog = useRef<HTMLDialogElement>(null)
@@ -175,6 +222,11 @@ export function LecturerResults({
     root + '?offset=' + offset,
     refresh,
   )
+  const activity = useResource<TabSwitchFeed>(root + '/tab-switches', activityRefresh)
+  useEffect(() => {
+    const timer = window.setInterval(() => reloadActivity((n) => n + 1), 5000)
+    return () => window.clearInterval(timer)
+  }, [])
   return (
     <section className="results-dashboard">
       <button onClick={back}>Back to exam</button>
@@ -184,6 +236,25 @@ export function LecturerResults({
       {data && (
         <>
           <p>Published version {data.version}</p>
+          <section className="tab-switch-activity" aria-labelledby="tab-switch-heading">
+            <h3 id="tab-switch-heading">Exam tab activity</h3>
+            <p className="muted">This records when the exam page becomes hidden. Switching apps, minimizing, or browser behavior can also trigger it; it is not proof of misconduct.</p>
+            {activity.error && <p role="alert">Could not refresh tab activity: {activity.error}</p>}
+            {activity.data?.events.length ? (
+              <>
+                <p role="status">{activity.data.events.length} recent leave event{activity.data.events.length === 1 ? '' : 's'} (refreshes every 5 seconds)</p>
+                <ul>
+                  {activity.data.events.slice(0, 10).map((event) => (
+                    <li key={event.id}><strong>{event.student}</strong> left the exam page at {new Date(event.occurred_at).toLocaleString()}</li>
+                  ))}
+                </ul>
+              </>
+            ) : activity.data ? (
+              <p role="status">No tab switches reported for this exam.</p>
+            ) : !activity.error ? (
+              <p role="status">Loading exam tab activity…</p>
+            ) : null}
+          </section>
           <dl className="result-summary">
             {Object.entries(data.totals).map(([k, v]) => (
               <div key={k}>
@@ -254,7 +325,7 @@ export function LecturerResults({
                 {data.students.map((s) => (
                   <tr key={s.username}>
                     <th scope="row">
-                      {s.score === null ? (
+                      {!s.attempt_id || !s.final_reason ? (
                         s.username
                       ) : (
                         <button
@@ -296,7 +367,7 @@ export function LecturerResults({
               <button onClick={() => select(undefined)}>
                 Close attempt detail
               </button>
-              <AttemptDetail root={root} id={attempt.id} />
+              <AttemptDetail root={root} id={attempt.id} locked={!!data.release} onSaved={() => reload((n) => n + 1)} />
             </article>
           )}
           <h3>Score distribution</h3>

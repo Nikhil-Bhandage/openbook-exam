@@ -1,7 +1,11 @@
 export type Question = {
+  type?: 'mcq' | 'numerical' | 'written'
   stem: string
   options: string[]
   correct: number
+  points?: number
+  expected_answer?: string
+  rubric?: string
   explanation?: string
   topics: string[]
   objectives: string[]
@@ -30,7 +34,7 @@ export type Exam = {
 }
 export type Course = { id: number; name: string }
 export type Roster = Course & {
-  students: { id: number; username: string }[]
+  students: { id: number; username: string; section: string }[]
   labels: { kind: string; name: string }[]
 }
 

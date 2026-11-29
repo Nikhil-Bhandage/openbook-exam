@@ -15,7 +15,7 @@ import {
 
 import { libraryPath, type Reference } from '../references/Resources'
 
-import { Assistance } from './Assistance'
+import { Assistance, ExamGuidanceDraft } from './Assistance'
 
 function Preview({ draft }: { draft: Draft }) {
   return (
@@ -37,14 +37,15 @@ function Preview({ draft }: { draft: Draft }) {
           <strong>
             {i + 1}. {q.stem}
           </strong>
-          <ol>
-            {q.options.map((o, j) => (
-              <li key={j}>
-                {o}
-                {j === q.correct ? ' (correct)' : ''}
-              </li>
-            ))}
-          </ol>
+          {q.type === 'written' || q.type === 'numerical' ? (
+            <p>{q.type} response · {q.points ?? 1} points</p>
+          ) : (
+            <ol>
+              {(q.options ?? []).map((o, j) => (
+                <li key={j}>{o}{j === q.correct ? ' (correct)' : ''}</li>
+              ))}
+            </ol>
+          )}
         </div>
       ))}
     </article>
@@ -130,10 +131,7 @@ export function Editor({
       {!exam.frozen && import.meta.env.VITE_OPENBOOK_ASSISTANCE !== '0' && (
         <Assistance
           eid={exam.id}
-          questions={draft.questions}
-          edit={exam.edit_number}
-          dirty={dirty || busy}
-          apply={(i, stem) => question(i, { stem })}
+          addQuestion={(newQuestion) => change({ questions: [...draft.questions, newQuestion] })}
         />
       )}
       <fieldset className="editor-settings" disabled={busy || exam.frozen}>
@@ -186,6 +184,20 @@ export function Editor({
           </label>
           <p>During the examination, students need an active attempt.</p>
         </fieldset>
+        <ExamGuidanceDraft
+          eid={exam.id}
+          context={{
+            title: draft.title,
+            duration: draft.duration,
+            questionTypes: [...new Set(draft.questions.map((question) => question.type ?? 'mcq'))],
+            selectedReferenceIds: selected,
+          }}
+          apply={(guidance) => change({
+            instructions: guidance.instructions,
+            rules: guidance.rules,
+            calculator: guidance.calculator,
+          })}
+        />
         <label>
           Instructions
           <textarea
@@ -236,30 +248,82 @@ export function Editor({
           />
         </label>
         <fieldset>
-          <legend>Assigned students</legend>
+          <legend>Choose sections and students</legend>
           {!roster.students.length && (
             <p>Enroll a student in the course first.</p>
           )}
-          {roster.students.map((s) => (
-            <label key={s.id}>
-              <input
-                type="checkbox"
-                checked={draft.students.includes(s.id)}
-                onChange={(e) =>
-                  change({
-                    students: e.target.checked
-                      ? [...draft.students, s.id]
-                      : draft.students.filter((id) => id !== s.id),
-                  })
-                }
-              />{' '}
-              {s.username}
-            </label>
-          ))}
+          {(['A', 'B', 'C', 'D'] as const).map((section) => {
+            const sectionStudents = roster.students.filter((student) => student.section === section)
+            const selectedCount = sectionStudents.filter((student) => draft.students.includes(student.id)).length
+            const wholeSection = sectionStudents.length > 0 && selectedCount === sectionStudents.length
+            return (
+              <fieldset key={section}>
+                <legend>Section {section}</legend>
+                {sectionStudents.length === 0 ? <p>No students are enrolled in this section.</p> : (
+                  <>
+                    <label>
+                      <input
+                        type="checkbox"
+                        checked={wholeSection}
+                        onChange={(event) => change({
+                          students: event.target.checked
+                            ? [...new Set([...draft.students, ...sectionStudents.map((student) => student.id)])]
+                            : draft.students.filter((id) => !sectionStudents.some((student) => student.id === id)),
+                        })}
+                      />{' '}
+                      Assign to all students in Section {section} ({sectionStudents.length})
+                    </label>
+                    {!wholeSection && (
+                      <details>
+                        <summary>Choose students manually ({selectedCount} selected)</summary>
+                        {sectionStudents.map((student) => (
+                          <label key={student.id}>
+                            <input
+                              type="checkbox"
+                              checked={draft.students.includes(student.id)}
+                              onChange={(event) => change({
+                                students: event.target.checked
+                                  ? [...draft.students, student.id]
+                                  : draft.students.filter((id) => id !== student.id),
+                              })}
+                            />{' '}
+                            {student.username}
+                          </label>
+                        ))}
+                      </details>
+                    )}
+                  </>
+                )}
+              </fieldset>
+            )
+          })}
         </fieldset>
         {draft.questions.map((q, i) => (
           <fieldset className="editor-question" key={i}>
-            <legend>Question {i + 1} · 1 point</legend>
+          <legend>Question {i + 1} · {q.points ?? 1} points</legend>
+          <label>
+            Question type
+            <select
+              value={q.type ?? 'mcq'}
+              onChange={(e) => {
+                const type = e.target.value as NonNullable<Question['type']>
+                question(i, {
+                  type,
+                  options: type === 'mcq' ? (q.options?.length ? q.options : ['', '']) : [],
+                  correct: type === 'mcq' ? (q.correct ?? -1) : -1,
+                })
+              }}
+            >
+              <option value="mcq">Multiple choice</option>
+              <option value="numerical">Numerical answer</option>
+              <option value="written">Written answer</option>
+            </select>
+          </label>
+          <label>
+            Points
+            <input type="number" min="1" max="100" step="1" value={q.points ?? 1}
+              onChange={(e) => question(i, { points: Number(e.target.value) || 1 })} />
+          </label>
             <label>
               Question stem
               <textarea
@@ -275,7 +339,7 @@ export function Editor({
                 onChange={(e) => question(i, { explanation: e.target.value })}
               />
             </label>
-            {q.options.map((option, j) => (
+            {(q.type ?? 'mcq') === 'mcq' && (q.options ?? []).map((option, j) => (
               <div className="editor-option" key={j}>
                 <label>
                   Option {j + 1}
@@ -316,11 +380,22 @@ export function Editor({
                 </button>
               </div>
             ))}
-            <button
-              onClick={() => question(i, { options: [...q.options, ''] })}
-            >
-              Add option
-            </button>
+            {(q.type ?? 'mcq') === 'mcq' ? (
+              <button onClick={() => question(i, { options: [...(q.options ?? []), ''] })}>Add option</button>
+            ) : (
+              <>
+                <label>
+                  Expected answer (lecturer only)
+                  <textarea value={q.expected_answer ?? ''} maxLength={4000}
+                    onChange={(e) => question(i, { expected_answer: e.target.value })} />
+                </label>
+                <label>
+                  Marking rubric (lecturer only)
+                  <textarea value={q.rubric ?? ''} maxLength={4000}
+                    onChange={(e) => question(i, { rubric: e.target.value })} />
+                </label>
+              </>
+            )}
             {(['topics', 'objectives'] as const).map((key) => (
               <label key={key}>
                 {key === 'topics'
@@ -379,6 +454,7 @@ export function Editor({
               questions: [
                 ...draft.questions,
                 {
+                  type: 'mcq',
                   stem: '',
                   options: ['', ''],
                   correct: -1,

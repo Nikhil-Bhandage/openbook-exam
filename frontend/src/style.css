@@ -154,6 +154,10 @@ nav [aria-pressed="false"]:hover { color: var(--accent); background: var(--accen
 .score-distribution meter { width: 100%; }
 .feedback-list li { margin-bottom: .5rem; }
 .results-dashboard dialog { max-width: min(34rem,90vw); border: 1px solid var(--border); border-radius: .75rem; }
+.tab-switch-activity { margin-block: 1.5rem; padding: 1rem 1.25rem; border: 1px solid var(--border); border-radius: .75rem; background: var(--surface, white); }
+.tab-switch-activity h3 { margin-top: 0; }
+.tab-switch-activity ul { margin-bottom: 0; padding-left: 1.25rem; }
+.tab-switch-activity li + li { margin-top: .5rem; }
 
 /* Portal */
 .app-shell .session-bar {
@@ -288,6 +292,8 @@ nav [aria-pressed="false"]:hover { color: var(--accent); background: var(--accen
 .exam-timer small { color: var(--muted); font-weight: 500; }
 .exam-timer[data-warning=true] { background: #fff4e6; color: #86500c; border-color: #e8c89c; }
 .exam-timer[data-warning=true] small { color: inherit; }
+.exam-tab-warning { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: .75rem; padding: .75rem 1rem; border: 1px solid #d79a44; border-radius: .6rem; background: #fff4e6; color: #70450c; }
+.exam-tab-warning p { margin: 0; }
 .workspace-grid {
   flex: 1;
   display: grid;
