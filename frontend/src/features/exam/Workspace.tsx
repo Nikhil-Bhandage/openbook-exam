@@ -87,12 +87,12 @@ function Workspace({
   const [filter, setFilter] = useState('all')
   const [scratchTool, setScratchTool] = useState<'text' | 'draw'>('text')
   const reviewDialog = useRef<HTMLDialogElement>(null)
-  const questionPane = useRef<HTMLElement>(null)
   const [status, setStatus] = useState('Saved')
   const [receipt, setReceipt] = useState(initial.final_reason ? initial : null)
   const [tabSwitchWarning, setTabSwitchWarning] = useState(false)
   const [submitting, setSubmitting] = useState(false)
   const leftExamTab = useRef(false)
+  const submissionStarted = useRef(false)
   const { run, error } = useAction()
   const revision = useRef(initial.revision)
   const edits = useRef(new Map<string, Edit>())
@@ -106,18 +106,17 @@ function Workspace({
   useEffect(() => {
     function onVisibilityChange() {
       if (document.visibilityState === 'hidden') {
+        if (leftExamTab.current || receipt || submissionStarted.current) return
         leftExamTab.current = true
-        if (!receipt) {
-          void fetch('/api' + path + '/tab-switches', {
-            method: 'POST',
-            headers: { 'X-OpenBook-Request': '1', 'Content-Type': 'application/json' },
-            body: '{}',
-            keepalive: true,
-          }).catch(() => {})
-        }
+        void fetch('/api' + path + '/tab-switches', {
+          method: 'POST',
+          headers: { 'X-OpenBook-Request': '1', 'Content-Type': 'application/json' },
+          body: '{}',
+          keepalive: true,
+        }).catch(() => {})
       } else if (leftExamTab.current) {
         leftExamTab.current = false
-        if (!receipt) setTabSwitchWarning(true)
+        if (!receipt && !submissionStarted.current) setTabSwitchWarning(true)
       }
     }
     document.addEventListener('visibilitychange', onVisibilityChange)
@@ -197,7 +196,6 @@ function Workspace({
   const total = initial.questions.length
   function selectQuestion(next: number) {
     setIndex(next)
-    questionPane.current?.scrollTo({ top: 0 })
   }
   const response = responses[index] ?? { answer: null, flagged: false }
   const disabled = !remaining || submitting
@@ -318,7 +316,7 @@ function Workspace({
         </aside>
 
         <div className="question-panel">
-          <article className="question-body" ref={questionPane}>
+          <article className="question-body">
             {question && (
               <fieldset className="question-fieldset" disabled={disabled}>
                   <legend>Question {index + 1} <span>of {total} · {question.points} point{question.points === 1 ? '' : 's'}</span></legend>
@@ -444,6 +442,8 @@ function Workspace({
               <button className="button-secondary" disabled={submitting}
                 onClick={() => reviewDialog.current?.close()}>Back to questions</button>
               <button disabled={disabled} onClick={() => void run(async () => {
+                submissionStarted.current = true
+                leftExamTab.current = false
                 setSubmitting(true)
                 try {
                   if (!(await flush()))
@@ -451,6 +451,9 @@ function Workspace({
                   setReceipt(await api<Attempt>(endpoint + '/submit', 'POST', {
                     revision: revision.current,
                   }))
+                } catch (failure) {
+                  submissionStarted.current = false
+                  throw failure
                 } finally {
                   setSubmitting(false)
                 }

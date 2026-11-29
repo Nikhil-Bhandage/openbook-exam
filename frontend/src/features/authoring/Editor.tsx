@@ -64,6 +64,8 @@ export function Editor({
   const [exam, setExam] = useState(initial)
   const [draft, setDraft] = useState(initial.draft)
   const [notice, setNotice] = useState('')
+  const [activeAssignments, setActiveAssignments] = useState<number[]>(initial.published?.students ?? initial.draft.students)
+  const [pendingAdds, setPendingAdds] = useState<number[]>([])
   const { busy, error, run } = useAction()
   const refs = useResource<Reference[]>(libraryPath(roster.id))
   const selected = draft.reference_versions ?? []
@@ -80,6 +82,13 @@ export function Editor({
     })
   }
   const path = '/lecturer/exams/' + exam.id
+  const openExamForAssignment = Boolean(exam.frozen && exam.published && exam.published.closes_at && Date.parse(exam.published.closes_at) > Date.now())
+  async function addRunningExamStudents() {
+    const result = await api<{added:number}>(path + '/assignments','POST',{students:pendingAdds})
+    setActiveAssignments((current)=>[...new Set([...current,...pendingAdds])])
+    setPendingAdds([])
+    setNotice(result.added ? `Added ${result.added} student${result.added===1?'':'s'} to the running exam.` : 'Those students were already assigned.')
+  }
   async function persist(publish: boolean) {
     const updated = publish
       ? await api<Exam>(path + '/publish', 'POST', {
@@ -127,6 +136,33 @@ export function Editor({
           <summary>View published exam</summary>
           <Preview draft={exam.published} />
         </details>
+      )}
+      {openExamForAssignment && (
+        <section className="running-assignment-panel">
+          <h2>Add students to this running exam</h2>
+          <p>Exam questions and rules stay locked. Select enrolled students to give them access now.</p>
+          {(['A','B','C','D'] as const).map((section)=>{
+            const candidates=roster.students.filter((student)=>student.section===section&&!activeAssignments.includes(student.id))
+            const selectedCount=candidates.filter((student)=>pendingAdds.includes(student.id)).length
+            return <fieldset key={section}>
+              <legend>Section {section}</legend>
+              {!candidates.length ? <p>No unassigned enrolled students.</p> : <>
+                <label>
+                  <input type="checkbox" checked={selectedCount===candidates.length} onChange={(event)=>setPendingAdds((current)=>event.target.checked?[...new Set([...current,...candidates.map((student)=>student.id)])]:current.filter((id)=>!candidates.some((student)=>student.id===id)))} />{' '}
+                  Add all in Section {section} ({candidates.length})
+                </label>
+                {selectedCount<candidates.length && <details>
+                  <summary>Choose students manually ({selectedCount} selected)</summary>
+                  {candidates.map((student)=><label key={student.id}>
+                    <input type="checkbox" checked={pendingAdds.includes(student.id)} onChange={(event)=>setPendingAdds((current)=>event.target.checked?[...current,student.id]:current.filter((id)=>id!==student.id))} />{' '}{student.username}
+                  </label>)}
+                </details>}
+              </>}
+            </fieldset>
+          })}
+          <p>{activeAssignments.length} student{activeAssignments.length===1?'':'s'} currently assigned.</p>
+          <button disabled={busy||!pendingAdds.length} onClick={()=>void run(addRunningExamStudents)}>Add selected students</button>
+        </section>
       )}
       {!exam.frozen && import.meta.env.VITE_OPENBOOK_ASSISTANCE !== '0' && (
         <Assistance

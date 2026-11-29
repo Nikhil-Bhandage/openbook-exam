@@ -459,9 +459,12 @@ nav [aria-pressed="false"]:hover { color: var(--accent); background: var(--accen
 body:has(.reader-expanded) { overflow: hidden; }
 
 @media (min-width: 70rem) and (min-height: 43rem) {
-  .app-shell:has(.exam-workspace) { height: 100dvh; display: flex; flex-direction: column; }
-  .exam-workspace { flex: 1; min-height: 0; }
-  .question-sidebar, .question-body, .tool-content { min-height: 0; overflow: auto; }
+  .app-shell:has(.exam-workspace) { min-height: 100dvh; display: flex; flex-direction: column; }
+  .exam-workspace { flex: 0 0 auto; min-height: auto; }
+  .workspace-grid { flex: 0 0 auto; min-height: auto; align-items: start; }
+  .workspace-grid > * { min-height: auto; }
+  .question-sidebar, .question-body, .tool-content { min-height: auto; overflow: visible; }
+  .question-body, .tool-content { flex: 0 0 auto; }
   .reference-tool .reader-scroll { min-height: 12rem; }
 }
 @media (max-width: 69.99rem) {
