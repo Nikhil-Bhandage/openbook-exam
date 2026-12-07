@@ -15,7 +15,7 @@ import {
 
 import { libraryPath, type Reference } from '../references/Resources'
 
-import { Assistance } from './Assistance'
+import { Assistance, ExamGuidanceDraft } from './Assistance'
 
 function Preview({ draft }: { draft: Draft }) {
   return (
@@ -37,14 +37,15 @@ function Preview({ draft }: { draft: Draft }) {
           <strong>
             {i + 1}. {q.stem}
           </strong>
-          <ol>
-            {q.options.map((o, j) => (
-              <li key={j}>
-                {o}
-                {j === q.correct ? ' (correct)' : ''}
-              </li>
-            ))}
-          </ol>
+          {q.type === 'written' || q.type === 'numerical' ? (
+            <p>{q.type} response · {q.points ?? 1} points</p>
+          ) : (
+            <ol>
+              {(q.options ?? []).map((o, j) => (
+                <li key={j}>{o}{j === q.correct ? ' (correct)' : ''}</li>
+              ))}
+            </ol>
+          )}
         </div>
       ))}
     </article>
@@ -63,6 +64,8 @@ export function Editor({
   const [exam, setExam] = useState(initial)
   const [draft, setDraft] = useState(initial.draft)
   const [notice, setNotice] = useState('')
+  const [activeAssignments, setActiveAssignments] = useState<number[]>(initial.published?.students ?? initial.draft.students)
+  const [pendingAdds, setPendingAdds] = useState<number[]>([])
   const { busy, error, run } = useAction()
   const refs = useResource<Reference[]>(libraryPath(roster.id))
   const selected = draft.reference_versions ?? []
@@ -79,6 +82,13 @@ export function Editor({
     })
   }
   const path = '/lecturer/exams/' + exam.id
+  const openExamForAssignment = Boolean(exam.frozen && exam.published && exam.published.closes_at && Date.parse(exam.published.closes_at) > Date.now())
+  async function addRunningExamStudents() {
+    const result = await api<{added:number}>(path + '/assignments','POST',{students:pendingAdds})
+    setActiveAssignments((current)=>[...new Set([...current,...pendingAdds])])
+    setPendingAdds([])
+    setNotice(result.added ? `Added ${result.added} student${result.added===1?'':'s'} to the running exam.` : 'Those students were already assigned.')
+  }
   async function persist(publish: boolean) {
     const updated = publish
       ? await api<Exam>(path + '/publish', 'POST', {
@@ -127,13 +137,37 @@ export function Editor({
           <Preview draft={exam.published} />
         </details>
       )}
+      {openExamForAssignment && (
+        <section className="running-assignment-panel">
+          <h2>Add students to this running exam</h2>
+          <p>Exam questions and rules stay locked. Select enrolled students to give them access now.</p>
+          {(['A','B','C','D'] as const).map((section)=>{
+            const candidates=roster.students.filter((student)=>student.section===section&&!activeAssignments.includes(student.id))
+            const selectedCount=candidates.filter((student)=>pendingAdds.includes(student.id)).length
+            return <fieldset key={section}>
+              <legend>Section {section}</legend>
+              {!candidates.length ? <p>No unassigned enrolled students.</p> : <>
+                <label>
+                  <input type="checkbox" checked={selectedCount===candidates.length} onChange={(event)=>setPendingAdds((current)=>event.target.checked?[...new Set([...current,...candidates.map((student)=>student.id)])]:current.filter((id)=>!candidates.some((student)=>student.id===id)))} />{' '}
+                  Add all in Section {section} ({candidates.length})
+                </label>
+                {selectedCount<candidates.length && <details>
+                  <summary>Choose students manually ({selectedCount} selected)</summary>
+                  {candidates.map((student)=><label key={student.id}>
+                    <input type="checkbox" checked={pendingAdds.includes(student.id)} onChange={(event)=>setPendingAdds((current)=>event.target.checked?[...current,student.id]:current.filter((id)=>id!==student.id))} />{' '}{student.username}
+                  </label>)}
+                </details>}
+              </>}
+            </fieldset>
+          })}
+          <p>{activeAssignments.length} student{activeAssignments.length===1?'':'s'} currently assigned.</p>
+          <button disabled={busy||!pendingAdds.length} onClick={()=>void run(addRunningExamStudents)}>Add selected students</button>
+        </section>
+      )}
       {!exam.frozen && import.meta.env.VITE_OPENBOOK_ASSISTANCE !== '0' && (
         <Assistance
           eid={exam.id}
-          questions={draft.questions}
-          edit={exam.edit_number}
-          dirty={dirty || busy}
-          apply={(i, stem) => question(i, { stem })}
+          addQuestion={(newQuestion) => change({ questions: [...draft.questions, newQuestion] })}
         />
       )}
       <fieldset className="editor-settings" disabled={busy || exam.frozen}>
@@ -186,6 +220,20 @@ export function Editor({
           </label>
           <p>During the examination, students need an active attempt.</p>
         </fieldset>
+        <ExamGuidanceDraft
+          eid={exam.id}
+          context={{
+            title: draft.title,
+            duration: draft.duration,
+            questionTypes: [...new Set(draft.questions.map((question) => question.type ?? 'mcq'))],
+            selectedReferenceIds: selected,
+          }}
+          apply={(guidance) => change({
+            instructions: guidance.instructions,
+            rules: guidance.rules,
+            calculator: guidance.calculator,
+          })}
+        />
         <label>
           Instructions
           <textarea
@@ -236,30 +284,82 @@ export function Editor({
           />
         </label>
         <fieldset>
-          <legend>Assigned students</legend>
+          <legend>Choose sections and students</legend>
           {!roster.students.length && (
             <p>Enroll a student in the course first.</p>
           )}
-          {roster.students.map((s) => (
-            <label key={s.id}>
-              <input
-                type="checkbox"
-                checked={draft.students.includes(s.id)}
-                onChange={(e) =>
-                  change({
-                    students: e.target.checked
-                      ? [...draft.students, s.id]
-                      : draft.students.filter((id) => id !== s.id),
-                  })
-                }
-              />{' '}
-              {s.username}
-            </label>
-          ))}
+          {(['A', 'B', 'C', 'D'] as const).map((section) => {
+            const sectionStudents = roster.students.filter((student) => student.section === section)
+            const selectedCount = sectionStudents.filter((student) => draft.students.includes(student.id)).length
+            const wholeSection = sectionStudents.length > 0 && selectedCount === sectionStudents.length
+            return (
+              <fieldset key={section}>
+                <legend>Section {section}</legend>
+                {sectionStudents.length === 0 ? <p>No students are enrolled in this section.</p> : (
+                  <>
+                    <label>
+                      <input
+                        type="checkbox"
+                        checked={wholeSection}
+                        onChange={(event) => change({
+                          students: event.target.checked
+                            ? [...new Set([...draft.students, ...sectionStudents.map((student) => student.id)])]
+                            : draft.students.filter((id) => !sectionStudents.some((student) => student.id === id)),
+                        })}
+                      />{' '}
+                      Assign to all students in Section {section} ({sectionStudents.length})
+                    </label>
+                    {!wholeSection && (
+                      <details>
+                        <summary>Choose students manually ({selectedCount} selected)</summary>
+                        {sectionStudents.map((student) => (
+                          <label key={student.id}>
+                            <input
+                              type="checkbox"
+                              checked={draft.students.includes(student.id)}
+                              onChange={(event) => change({
+                                students: event.target.checked
+                                  ? [...draft.students, student.id]
+                                  : draft.students.filter((id) => id !== student.id),
+                              })}
+                            />{' '}
+                            {student.username}
+                          </label>
+                        ))}
+                      </details>
+                    )}
+                  </>
+                )}
+              </fieldset>
+            )
+          })}
         </fieldset>
         {draft.questions.map((q, i) => (
           <fieldset className="editor-question" key={i}>
-            <legend>Question {i + 1} · 1 point</legend>
+          <legend>Question {i + 1} · {q.points ?? 1} points</legend>
+          <label>
+            Question type
+            <select
+              value={q.type ?? 'mcq'}
+              onChange={(e) => {
+                const type = e.target.value as NonNullable<Question['type']>
+                question(i, {
+                  type,
+                  options: type === 'mcq' ? (q.options?.length ? q.options : ['', '']) : [],
+                  correct: type === 'mcq' ? (q.correct ?? -1) : -1,
+                })
+              }}
+            >
+              <option value="mcq">Multiple choice</option>
+              <option value="numerical">Numerical answer</option>
+              <option value="written">Written answer</option>
+            </select>
+          </label>
+          <label>
+            Points
+            <input type="number" min="1" max="100" step="1" value={q.points ?? 1}
+              onChange={(e) => question(i, { points: Number(e.target.value) || 1 })} />
+          </label>
             <label>
               Question stem
               <textarea
@@ -275,7 +375,7 @@ export function Editor({
                 onChange={(e) => question(i, { explanation: e.target.value })}
               />
             </label>
-            {q.options.map((option, j) => (
+            {(q.type ?? 'mcq') === 'mcq' && (q.options ?? []).map((option, j) => (
               <div className="editor-option" key={j}>
                 <label>
                   Option {j + 1}
@@ -316,11 +416,22 @@ export function Editor({
                 </button>
               </div>
             ))}
-            <button
-              onClick={() => question(i, { options: [...q.options, ''] })}
-            >
-              Add option
-            </button>
+            {(q.type ?? 'mcq') === 'mcq' ? (
+              <button onClick={() => question(i, { options: [...(q.options ?? []), ''] })}>Add option</button>
+            ) : (
+              <>
+                <label>
+                  Expected answer (lecturer only)
+                  <textarea value={q.expected_answer ?? ''} maxLength={4000}
+                    onChange={(e) => question(i, { expected_answer: e.target.value })} />
+                </label>
+                <label>
+                  Marking rubric (lecturer only)
+                  <textarea value={q.rubric ?? ''} maxLength={4000}
+                    onChange={(e) => question(i, { rubric: e.target.value })} />
+                </label>
+              </>
+            )}
             {(['topics', 'objectives'] as const).map((key) => (
               <label key={key}>
                 {key === 'topics'
@@ -379,6 +490,7 @@ export function Editor({
               questions: [
                 ...draft.questions,
                 {
+                  type: 'mcq',
                   stem: '',
                   options: ['', ''],
                   correct: -1,

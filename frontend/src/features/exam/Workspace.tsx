@@ -5,7 +5,8 @@ import { Sketchpad } from './Sketchpad'
 import { Calculator } from './Calculator'
 import { Resources } from '../references/Resources'
 
-type Response = { answer: number | null; flagged: boolean }
+type Response = { answer: number | string | null; flagged: boolean; work?: string }
+type ExamActivityType = 'tab_switch' | 'fullscreen_exit'
 type Attempt = {
   id: number
   deadline: string
@@ -15,9 +16,18 @@ type Attempt = {
   scratchpad: string
   final_reason: 'submitted' | 'expired' | null
   finalized_at: string | null
-  questions: { stem: string; options: string[] }[]
+  questions: { type: 'mcq' | 'numerical' | 'written'; stem: string; options: string[]; points: number }[]
 }
 type Edit = { path: string; data: Response | { scratchpad: string } }
+
+function reportExamActivity(path: string, eventType: ExamActivityType) {
+  void fetch('/api' + path + '/tab-switches', {
+    method: 'POST',
+    headers: { 'X-OpenBook-Request': '1', 'Content-Type': 'application/json' },
+    body: JSON.stringify({ event_type: eventType }),
+    keepalive: true,
+  }).catch(() => {})
+}
 
 export function AttemptWorkspace({
   path,
@@ -82,15 +92,19 @@ function Workspace({
   const [scratchpad, setScratchpad] = useState(initial.scratchpad)
   const [index, setIndex] = useState(0)
   const [panel, setPanel] = useState<'questions' | 'tools'>('questions')
-  const [tool, setTool] = useState(references ? 'references' : 'notes')
+  const [tool, setTool] = useState<'references' | 'calculator' | 'notes' | null>(references ? 'references' : null)
   const [wideReference, setWideReference] = useState(false)
   const [filter, setFilter] = useState('all')
   const [scratchTool, setScratchTool] = useState<'text' | 'draw'>('text')
   const reviewDialog = useRef<HTMLDialogElement>(null)
-  const questionPane = useRef<HTMLElement>(null)
   const [status, setStatus] = useState('Saved')
   const [receipt, setReceipt] = useState(initial.final_reason ? initial : null)
+  const [tabSwitchWarning, setTabSwitchWarning] = useState(false)
+  const [fullscreenRequired, setFullscreenRequired] = useState(false)
   const [submitting, setSubmitting] = useState(false)
+  const leftExamTab = useRef(false)
+  const submissionStarted = useRef(false)
+  const wasFullscreen = useRef(Boolean(document.fullscreenElement))
   const { run, error } = useAction()
   const revision = useRef(initial.revision)
   const edits = useRef(new Map<string, Edit>())
@@ -101,6 +115,36 @@ function Workspace({
   const [remaining, setRemaining] = useState(
     Math.max(0, Math.ceil(budget / 1000)),
   )
+  useEffect(() => {
+    function onVisibilityChange() {
+      if (document.visibilityState === 'hidden') {
+        if (leftExamTab.current || receipt || submissionStarted.current) return
+        leftExamTab.current = true
+        reportExamActivity(path, 'tab_switch')
+      } else if (leftExamTab.current) {
+        leftExamTab.current = false
+        if (!receipt && !submissionStarted.current) setTabSwitchWarning(true)
+      }
+    }
+    function onFullscreenChange() {
+      if (document.fullscreenElement) {
+        wasFullscreen.current = true
+        setFullscreenRequired(false)
+        return
+      }
+      if (!wasFullscreen.current) return
+      wasFullscreen.current = false
+      if (receipt || submissionStarted.current) return
+      setFullscreenRequired(true)
+      reportExamActivity(path, 'fullscreen_exit')
+    }
+    document.addEventListener('visibilitychange', onVisibilityChange)
+    document.addEventListener('fullscreenchange', onFullscreenChange)
+    return () => {
+      document.removeEventListener('visibilitychange', onVisibilityChange)
+      document.removeEventListener('fullscreenchange', onFullscreenChange)
+    }
+  }, [path, receipt])
   useEffect(() => {
     if (receipt) return
     const interval = window.setInterval(() => {
@@ -175,10 +219,10 @@ function Workspace({
   const total = initial.questions.length
   function selectQuestion(next: number) {
     setIndex(next)
-    questionPane.current?.scrollTo({ top: 0 })
   }
   const response = responses[index] ?? { answer: null, flagged: false }
   const disabled = !remaining || submitting
+  const inputsDisabled = disabled || fullscreenRequired || tabSwitchWarning
   const answered = Object.values(responses).filter(
     (r) => r.answer !== null,
   ).length
@@ -233,6 +277,18 @@ function Workspace({
           </span>
         </div>
       </header>
+      {(tabSwitchWarning || fullscreenRequired) && (
+        <div className="exam-tab-warning" role="alert">
+          <p>
+            {tabSwitchWarning && 'You switched away from the exam. Your saved answers are still here. '}
+            {fullscreenRequired && 'Fullscreen ended. Return to fullscreen to continue answering.'}
+          </p>
+          {fullscreenRequired && <button className="button-secondary" onClick={() => {
+            void document.documentElement.requestFullscreen().catch(() => setFullscreenRequired(true))
+          }}>Return to fullscreen</button>}
+          {tabSwitchWarning && <button className="button-secondary" onClick={() => setTabSwitchWarning(false)}>Continue exam</button>}
+        </div>
+      )}
       {status.startsWith('Save failed') && (
         <div className="save-recovery">
           <button onClick={() => void flush()} disabled={disabled}>Retry saves</button>
@@ -249,7 +305,7 @@ function Workspace({
           <Icon name={references ? 'book' : 'edit'} /> Exam tools
         </button>
       </nav>
-      <div className="workspace-grid" data-wide-reference={wideReference && tool === 'references'}>
+      <div className="workspace-grid" data-wide-reference={wideReference && references}>
         <aside className="question-sidebar" aria-label="Question navigator">
           <details open>
             <summary><Icon name="grid" /> Question navigator</summary>
@@ -290,11 +346,12 @@ function Workspace({
         </aside>
 
         <div className="question-panel">
-          <article className="question-body" ref={questionPane}>
+          <article className="question-body">
             {question && (
-              <fieldset className="question-fieldset" disabled={disabled}>
-                <legend>Question {index + 1} <span>of {total}</span></legend>
+              <fieldset className="question-fieldset" disabled={inputsDisabled}>
+                  <legend>Question {index + 1} <span>of {total} · {question.points} point{question.points === 1 ? '' : 's'}</span></legend>
                 <p className="question-stem">{question.stem}</p>
+                {question.type === 'mcq' ? <>
                 <p className="answer-instruction">Select one answer</p>
                 {question.options.map((option, i) => (
                   <label className="answer-option" key={i}>
@@ -305,6 +362,23 @@ function Workspace({
                     <Icon name="check" className="option-check" />
                   </label>
                 ))}
+                </> : question.type === 'numerical' ? (
+                  <>
+                  <label className="student-answer">Your numerical answer
+                    <input type="number" step="any" value={typeof response.answer === 'string' ? response.answer : ''}
+                      onChange={(e) => change({ answer: e.target.value === '' ? null : e.target.value })} />
+                  </label>
+                    <label className="student-answer">Show your working (optional)
+                      <textarea maxLength={12000} value={response.work ?? ''} placeholder="Write the calculation steps used to get your answer"
+                        onChange={(e) => change({ work: e.target.value })} />
+                    </label>
+                  </>
+                ) : (
+                  <label className="student-answer">Your written answer
+                    <textarea maxLength={12000} value={typeof response.answer === 'string' ? response.answer : ''}
+                      onChange={(e) => change({ answer: e.target.value === '' ? null : e.target.value })} />
+                  </label>
+                )}
                 <div className="question-actions">
                   <button className="button-quiet" disabled={response.answer === null}
                     onClick={() => change({ answer: null })}>Clear answer</button>
@@ -325,50 +399,49 @@ function Workspace({
                 Next <Icon name="right" />
               </button>
             </div>
-            <button className="button-quiet submit-trigger" disabled={disabled} onClick={() => reviewDialog.current?.showModal()}>
+            <button className="button-quiet submit-trigger" disabled={inputsDisabled} onClick={() => reviewDialog.current?.showModal()}>
               <Icon name="check" /> Review and submit
             </button>
           </footer>
         </div>
 
         <aside className="workspace-tools" aria-label="Exam tools">
-          <nav className="tool-tabs" aria-label="Exam tools">
-            {references && <button aria-pressed={tool === 'references'} onClick={() => setTool('references')}>
-              <Icon name="book" /> References
-            </button>}
-            {calculator && <button aria-pressed={tool === 'calculator'} onClick={() => setTool('calculator')}>
-              <Icon name="calculator" /> Calculator
-            </button>}
-            <button aria-pressed={tool === 'notes'} onClick={() => setTool('notes')}>
-              <Icon name="edit" /> Scratchpad
-            </button>
-            {tool === 'references' && <button className="reference-width icon-button"
-              aria-label={wideReference ? 'Restore reference panel width' : 'Widen reference panel'}
-              title={wideReference ? 'Restore reference panel width' : 'Widen reference panel'}
-              onClick={() => setWideReference((current) => !current)}>
-              <Icon name={wideReference ? 'shrink' : 'expand'} />
-            </button>}
-          </nav>
+          <details className="workspace-tool-menu">
+            <summary><Icon name="grid" /> Exam tools</summary>
+            <nav className="workspace-tool-menu-popover" aria-label="Exam tools">
+              {references && <button aria-pressed={tool === 'references'} onClick={(event) => {
+                setPanel('tools'); setTool('references'); event.currentTarget.closest('details')?.removeAttribute('open')
+              }}><Icon name="book" /> References</button>}
+              {calculator && <button aria-pressed={tool === 'calculator'} onClick={(event) => {
+                setPanel('tools'); setTool((current) => current === 'calculator' ? (references ? 'references' : null) : 'calculator'); event.currentTarget.closest('details')?.removeAttribute('open')
+              }}><Icon name="calculator" /> Calculator</button>}
+              <button aria-pressed={tool === 'notes' && scratchTool === 'text'} onClick={(event) => {
+                setPanel('tools'); if (tool === 'notes' && scratchTool === 'text') setTool(references ? 'references' : null); else { setScratchTool('text'); setTool('notes') }; event.currentTarget.closest('details')?.removeAttribute('open')
+              }}><Icon name="edit" /> Notes</button>
+              <button aria-pressed={tool === 'notes' && scratchTool === 'draw'} onClick={(event) => {
+                setPanel('tools'); if (tool === 'notes' && scratchTool === 'draw') setTool(references ? 'references' : null); else { setScratchTool('draw'); setTool('notes') }; event.currentTarget.closest('details')?.removeAttribute('open')
+              }}><Icon name="edit" /> Sketch</button>
+              {references && <button className="button-secondary" onClick={() => setWideReference((current) => !current)}>
+                <Icon name={wideReference ? 'shrink' : 'expand'} /> {wideReference ? 'Restore width' : 'Widen references'}
+              </button>}
+            </nav>
+          </details>
           {references && (
-            <div className="tool-content reference-tool" hidden={tool !== 'references'}>
+            <div className="tool-content reference-tool">
               <Resources path={path + '/references'} />
             </div>
           )}
-          {calculator && (
-            <div className="tool-content" hidden={tool !== 'calculator'}>
-              <Calculator />
-            </div>
-          )}
-          <div className="tool-content" hidden={tool !== 'notes'}>
-            <h2>Scratchpad</h2>
-            <nav className="scratch-tabs" aria-label="Scratchpad mode">
-              <button aria-pressed={scratchTool === 'text'} onClick={() => setScratchTool('text')}>Notes</button>
-              <button aria-pressed={scratchTool === 'draw'} onClick={() => setScratchTool('draw')}>Sketch</button>
-            </nav>
+          {!references && <p className="tool-empty">No reference material is assigned to this exam.</p>}
+          {calculator && <section className="tool-popover" aria-label="Calculator" hidden={tool !== 'calculator'}>
+            <header><span>Calculator</span><button className="button-quiet icon-button" aria-label="Close calculator" onClick={() => setTool(references ? 'references' : null)}>×</button></header>
+            <Calculator />
+          </section>}
+          <section className="tool-popover" aria-label={scratchTool === 'draw' ? 'Sketchpad' : 'Notes'} hidden={tool !== 'notes'}>
+            <header><h2>{scratchTool === 'draw' ? 'Sketchpad' : 'Scratchpad'}</h2><button className="button-quiet icon-button" aria-label="Close tool" onClick={() => setTool(references ? 'references' : null)}>×</button></header>
             <div hidden={scratchTool !== 'text'}>
               <label>
                 Exam notes
-                <textarea maxLength={12000} value={scratchpad} disabled={disabled}
+                <textarea maxLength={12000} value={scratchpad} disabled={inputsDisabled}
                   placeholder="Write calculations or notes here…"
                   onChange={(e) => {
                     setScratchpad(e.target.value)
@@ -380,8 +453,8 @@ function Workspace({
               </label>
               <p className="muted scratch-hint">Notes save automatically and are available across questions.</p>
             </div>
-            <div hidden={scratchTool !== 'draw'}><Sketchpad disabled={disabled} /></div>
-          </div>
+            <div hidden={scratchTool !== 'draw'}><Sketchpad disabled={inputsDisabled} /></div>
+          </section>
         </aside>
       </div>
       <footer className="workspace-progress">
@@ -397,7 +470,9 @@ function Workspace({
             <div className="review-actions">
               <button className="button-secondary" disabled={submitting}
                 onClick={() => reviewDialog.current?.close()}>Back to questions</button>
-              <button disabled={disabled} onClick={() => void run(async () => {
+              <button disabled={inputsDisabled} onClick={() => void run(async () => {
+                submissionStarted.current = true
+                leftExamTab.current = false
                 setSubmitting(true)
                 try {
                   if (!(await flush()))
@@ -405,6 +480,9 @@ function Workspace({
                   setReceipt(await api<Attempt>(endpoint + '/submit', 'POST', {
                     revision: revision.current,
                   }))
+                } catch (failure) {
+                  submissionStarted.current = false
+                  throw failure
                 } finally {
                   setSubmitting(false)
                 }

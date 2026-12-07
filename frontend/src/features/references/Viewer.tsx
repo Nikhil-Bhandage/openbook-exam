@@ -122,6 +122,8 @@ export function Viewer({
   const [outline, setOutline] = useState<Outline>([])
   const [sidebar, setSidebar] = useState('')
   const [expanded, setExpanded] = useState(false)
+  const navigationPage = navigation?.page
+  const navigationSequence = navigation?.sequence
   const requestedPage = useEffectEvent(() => navigation?.page ?? 1)
   const expandedButton = useRef<HTMLButtonElement>(null)
 
@@ -211,9 +213,9 @@ export function Viewer({
 
   useEffect(() => {
     const viewer = instance.current?.viewer
-    if (navigation && viewer?.getPageView(navigation.page - 1))
-      viewer.scrollPageIntoView({ pageNumber: navigation.page })
-  }, [navigation])
+    if (navigationPage !== undefined && viewer?.getPageView(navigationPage - 1))
+      viewer.scrollPageIntoView({ pageNumber: navigationPage })
+  }, [navigationPage, navigationSequence])
 
   useEffect(() => {
     if (!expanded) return
@@ -281,6 +283,85 @@ export function Viewer({
     >
       <div className="reader-heading">
         <h3>{title}</h3>
+        <details className="reader-tools">
+          <summary><Icon name="file" /> PDF tools</summary>
+          <div className="reader-tools-popover">
+            {allowExport && doc && (
+              <div className="reader-export">
+                <a href={url} target="_blank" rel="noreferrer">Open printable PDF</a>
+                <a href={url} download={title + '.pdf'}>Download PDF</a>
+              </div>
+            )}
+            <fieldset className="reader-toolbar" disabled={!doc}>
+              <legend className="sr-only">PDF navigation</legend>
+              <div className="reader-controls">
+                <div className="reader-control-group">
+                  <button className="button-quiet icon-button" onClick={() => jump(page - 1)}
+                    disabled={page <= 1} aria-label="Previous page" title="Previous page"><Icon name="left" /></button>
+                  <form onSubmit={(e) => {
+                    e.preventDefault()
+                    jump(Number(new FormData(e.currentTarget).get('page')))
+                  }}>
+                    <label>
+                      <span className="sr-only">Page</span>
+                      <input key={page} name="page" type="number" min={1} max={doc?.numPages} defaultValue={page} />
+                    </label>
+                    <span>of {doc?.numPages ?? '…'}</span>
+                    <button className="button-quiet">Go</button>
+                  </form>
+                  <button className="button-quiet icon-button" onClick={() => jump(page + 1)}
+                    disabled={page >= (doc?.numPages ?? 0)} aria-label="Next page" title="Next page"><Icon name="right" /></button>
+                </div>
+                <div className="reader-control-group">
+                  <button className="button-quiet icon-button" onClick={() => zoom(scale / 125)}
+                    disabled={scale <= 25} aria-label="Zoom out" title="Zoom out"><Icon name="minus" /></button>
+                  <label className="zoom-select">
+                    <span className="sr-only">Zoom level</span>
+                    <select value={zoomPreset ?? String(scale)} onChange={(e) => {
+                      const value = e.target.value
+                      zoom(Number.isNaN(Number(value)) ? value : Number(value) / 100)
+                    }}>
+                      <option value="page-width">Fit width</option>
+                      <option value="page-fit">Fit page</option>
+                      {[...new Set([scale, 50, 75, 100, 125, 150, 200, 300, 400])].sort((a, b) => a - b)
+                        .map((level) => <option key={level} value={level}>{level}%</option>)}
+                    </select>
+                  </label>
+                  <button className="button-quiet icon-button" onClick={() => zoom(scale / 80)}
+                    disabled={scale >= 400} aria-label="Zoom in" title="Zoom in"><Icon name="plus" /></button>
+                </div>
+              </div>
+            </fieldset>
+            <form className="reader-find" onSubmit={(e) => {
+              e.preventDefault()
+              if (query.trim()) find('again')
+            }}>
+              <label>
+                <span className="sr-only">Find in this PDF</span>
+                <input type="search" placeholder="Find in this PDF" value={query} disabled={!doc}
+                  onChange={(e) => {
+                    setQuery(e.target.value)
+                    setHits('')
+                    if (!e.target.value) instance.current?.events.dispatch('findbarclose', {})
+                  }} />
+              </label>
+              <output aria-live="polite">{hits}</output>
+              <button className="button-quiet icon-button" type="button" disabled={!doc || !query.trim()}
+                onClick={() => find('again', true)} aria-label="Previous match" title="Previous match"><Icon name="left" /></button>
+              <button className="button-quiet icon-button" disabled={!doc || !query.trim()}
+                aria-label="Next match" title="Next match"><Icon name="right" /></button>
+            </form>
+            <div className="reader-extras">
+              <button className="button-quiet" aria-expanded={sidebar === 'pages'} disabled={!doc}
+                onClick={() => setSidebar(sidebar === 'pages' ? '' : 'pages')}>
+                <Icon name="grid" /> Thumbnails
+              </button>
+              {!!outline.length && <button className="button-quiet" aria-expanded={sidebar === 'outline'}
+                onClick={() => setSidebar(sidebar === 'outline' ? '' : 'outline')}>Outline</button>}
+              {doc && tools}
+            </div>
+          </div>
+        </details>
         <button type="button" ref={expandedButton} className="button-quiet icon-button"
           aria-label={expanded ? 'Exit expanded reader' : 'Expand reader'}
           title={expanded ? 'Exit expanded reader' : 'Expand reader'}
@@ -288,12 +369,6 @@ export function Viewer({
           <Icon name={expanded ? 'shrink' : 'expand'} />
         </button>
       </div>
-      {allowExport && doc && (
-        <div className="reader-export">
-          <a href={url} target="_blank" rel="noreferrer">Open printable PDF</a>
-          <a href={url} download={title + '.pdf'}>Download PDF</a>
-        </div>
-      )}
       {error && (
         <div className="reader-message">
           <p role="alert">{error}</p>
@@ -304,74 +379,6 @@ export function Viewer({
         </div>
       )}
       {!doc && !error && <p className="reader-message" role="status">Loading PDF…</p>}
-      <fieldset className="reader-toolbar" disabled={!doc}>
-        <legend className="sr-only">PDF navigation</legend>
-        <div className="reader-controls">
-          <div className="reader-control-group">
-            <button className="button-quiet icon-button" onClick={() => jump(page - 1)}
-              disabled={page <= 1} aria-label="Previous page" title="Previous page"><Icon name="left" /></button>
-            <form onSubmit={(e) => {
-              e.preventDefault()
-              jump(Number(new FormData(e.currentTarget).get('page')))
-            }}>
-              <label>
-                <span className="sr-only">Page</span>
-                <input key={page} name="page" type="number" min={1} max={doc?.numPages} defaultValue={page} />
-              </label>
-              <span>of {doc?.numPages ?? '…'}</span>
-              <button className="button-quiet">Go</button>
-            </form>
-            <button className="button-quiet icon-button" onClick={() => jump(page + 1)}
-              disabled={page >= (doc?.numPages ?? 0)} aria-label="Next page" title="Next page"><Icon name="right" /></button>
-          </div>
-          <div className="reader-control-group">
-            <button className="button-quiet icon-button" onClick={() => zoom(scale / 125)}
-              disabled={scale <= 25} aria-label="Zoom out" title="Zoom out"><Icon name="minus" /></button>
-            <label className="zoom-select">
-              <span className="sr-only">Zoom level</span>
-              <select value={zoomPreset ?? String(scale)} onChange={(e) => {
-                const value = e.target.value
-                zoom(Number.isNaN(Number(value)) ? value : Number(value) / 100)
-              }}>
-                <option value="page-width">Fit width</option>
-                <option value="page-fit">Fit page</option>
-                {[...new Set([scale, 50, 75, 100, 125, 150, 200, 300, 400])].sort((a, b) => a - b)
-                  .map((level) => <option key={level} value={level}>{level}%</option>)}
-              </select>
-            </label>
-            <button className="button-quiet icon-button" onClick={() => zoom(scale / 80)}
-              disabled={scale >= 400} aria-label="Zoom in" title="Zoom in"><Icon name="plus" /></button>
-          </div>
-        </div>
-      </fieldset>
-      <form className="reader-find" onSubmit={(e) => {
-        e.preventDefault()
-        if (query.trim()) find('again')
-      }}>
-        <label>
-          <span className="sr-only">Find in this PDF</span>
-          <input type="search" placeholder="Find in this PDF" value={query} disabled={!doc}
-            onChange={(e) => {
-              setQuery(e.target.value)
-              setHits('')
-              if (!e.target.value) instance.current?.events.dispatch('findbarclose', {})
-            }} />
-        </label>
-        <output aria-live="polite">{hits}</output>
-        <button className="button-quiet icon-button" type="button" disabled={!doc || !query.trim()}
-          onClick={() => find('again', true)} aria-label="Previous match" title="Previous match"><Icon name="left" /></button>
-        <button className="button-quiet icon-button" disabled={!doc || !query.trim()}
-          aria-label="Next match" title="Next match"><Icon name="right" /></button>
-      </form>
-      <div className="reader-extras">
-        <button className="button-quiet" aria-expanded={sidebar === 'pages'} disabled={!doc}
-          onClick={() => setSidebar(sidebar === 'pages' ? '' : 'pages')}>
-          <Icon name="grid" /> Thumbnails
-        </button>
-        {!!outline.length && <button className="button-quiet" aria-expanded={sidebar === 'outline'}
-          onClick={() => setSidebar(sidebar === 'outline' ? '' : 'outline')}>Outline</button>}
-        {doc && tools}
-      </div>
       <div className={sidebar ? 'reader-panels sidebar-open' : 'reader-panels'}>
         {sidebar && <div className="reader-sidebar">
           {sidebar === 'pages' && doc && (

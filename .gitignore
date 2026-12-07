@@ -1,6 +1,6 @@
 .env
-.env.staging
-.env.production
+.env.*
+!.env.example
 .phase6-local/
 .venv/
 __pycache__/

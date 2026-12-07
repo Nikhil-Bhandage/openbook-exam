@@ -96,18 +96,22 @@ function ExamDetails({ id, back }: { id: number; back: () => void }) {
           <h1>{data.title}</h1>
           <StudentResult eid={id} />
           <ExamRules exam={data} />
+          <p className="muted">OpenBook requests fullscreen. Tab switches and exits from fullscreen are recorded separately; if fullscreen ends, use the Return to fullscreen button. Browser behavior can also trigger these signals.</p>
           {data.pre_release && data.availability === 'upcoming' && (
             <Resources path={path + '/references'} />
           )}
           <div className="exam-detail-actions">
             <button
               disabled={busy || data.availability !== 'open'}
-              onClick={() =>
-                void run(async () => {
-                  await api(path + '/start', 'POST')
-                  setAttempt(true)
-                })
-              }
+              onClick={() => void run(async () => {
+                try {
+                  await document.documentElement.requestFullscreen()
+                } catch {
+                  // Continue if fullscreen is unavailable or declined by the browser.
+                }
+                await api(path + '/start', 'POST')
+                setAttempt(true)
+              })}
             >
               Start or resume attempt
             </button>
