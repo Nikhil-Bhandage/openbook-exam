@@ -158,6 +158,8 @@ nav [aria-pressed="false"]:hover { color: var(--accent); background: var(--accen
 .tab-switch-activity h3 { margin-top: 0; }
 .tab-switch-activity ul { margin-bottom: 0; padding-left: 1.25rem; }
 .tab-switch-activity li + li { margin-top: .5rem; }
+.activity-disclosure > summary { width: fit-content; padding: .5rem .8rem; border: 1px solid var(--border); border-radius: .6rem; background: var(--paper); color: var(--accent); }
+.activity-disclosure-content { max-height: 22rem; overflow-y: auto; margin-top: .6rem; padding: .25rem .5rem; }
 .activity-count { display: inline-flex; align-items: baseline; gap: .3rem; margin: .2rem .25rem .2rem 0; padding: .2rem .55rem; color: #a11919; background: #fff0f0; border: 1px solid #e8b4b4; border-radius: .4rem; }
 .activity-count strong { font-size: 1.05em; font-variant-numeric: tabular-nums; }
 
@@ -248,6 +250,10 @@ nav [aria-pressed="false"]:hover { color: var(--accent); background: var(--accen
 .course-grid .enrollment-card { grid-column: 2; grid-row: 1; }
 .course-grid .examinations-card { grid-column: 1; grid-row: 1; }
 .excel-enrollment { margin-top: 1rem; padding-top: .8rem; border-top: 1px solid var(--border); }
+.enrollment-roster > summary { width: fit-content; padding: .5rem .8rem; border: 1px solid var(--border); border-radius: .6rem; background: var(--surface); color: var(--accent); }
+.enrollment-roster-list { max-height: 18rem; overflow-y: auto; margin-top: .6rem; padding: .75rem; border: 1px solid var(--border); border-radius: .6rem; }
+.enrollment-roster-list h4 { margin: .5rem 0; }
+.enrollment-roster-list ul { margin: 0 0 .75rem; padding-left: 1.25rem; }
 .excel-enrollment h4 { margin-bottom: .25rem; }
 .excel-enrollment p { font-size: .9rem; }
 .excel-dropzone { position: relative; display: flex; align-items: center; gap: .6rem; min-height: 3.5rem; padding: .65rem .8rem; border: 1px dashed #8ba2b7; border-radius: .65rem; background: var(--paper); color: var(--accent); cursor: pointer; }
