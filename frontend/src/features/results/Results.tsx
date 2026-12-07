@@ -242,6 +242,9 @@ export function LecturerResults({
           <p>Published version {data.version}</p>
           <section className="tab-switch-activity" aria-labelledby="tab-switch-heading">
             <h3 id="tab-switch-heading">Exam tab activity</h3>
+            <details className="activity-disclosure">
+              <summary>View student activity ({activity.data?.students.length ?? 0})</summary>
+              <div className="activity-disclosure-content">
             <p className="muted">Counts update when a student submits or their attempt ends. Switching apps, minimizing, and browser behavior can trigger these signals; they are not proof of misconduct.</p>
             {activity.error && <p role="alert">Could not load tab activity: {activity.error}</p>}
             {activity.data?.students.length ? (
@@ -262,6 +265,8 @@ export function LecturerResults({
             ) : !activity.error ? (
               <p role="status">Loading exam tab activity…</p>
             ) : null}
+              </div>
+            </details>
           </section>
           <dl className="result-summary">
             {Object.entries(data.totals).map(([k, v]) => (

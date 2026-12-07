@@ -158,10 +158,20 @@ function CourseView({
         <div className="lecturer-grid course-grid">
           <div className="lecturer-card enrollment-card">
             <h3>Enrollment</h3>
-            <p>
-              {roster.data?.students.map((s) => `${s.username} (Section ${s.section})`).join(', ') ||
-                'No enrolled students.'}
-            </p>
+            <details className="enrollment-roster">
+              <summary>View enrolled students ({roster.data?.students.length ?? 0})</summary>
+              <div className="enrollment-roster-list">
+                {!roster.data?.students.length && <p className="muted">No enrolled students.</p>}
+                {['A', 'B', 'C', 'D'].map((group) => {
+                  const students = roster.data?.students.filter((student) => student.section === group) ?? []
+                  if (!students.length) return null
+                  return <div key={group}>
+                    <h4>Section {group} · {students.length} students</h4>
+                    <ul>{students.map((student) => <li key={student.username}>{student.username}</li>)}</ul>
+                  </div>
+                })}
+              </div>
+            </details>
             <form
               onSubmit={(e) => {
                 e.preventDefault()
