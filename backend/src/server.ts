@@ -2,6 +2,7 @@ import cors from '@fastify/cors'
 import cookie from '@fastify/cookie'
 import Fastify from 'fastify'
 import type { ServerResponse } from 'node:http'
+import { readSheet } from 'read-excel-file/node'
 import { currentUser, requireRole } from './auth.js'
 import { config } from './config.js'
 import { cleanTitle, extractPdfPages, isPdf, PDF_BUCKET, storagePath } from './pdf.js'
@@ -22,6 +23,7 @@ await app.register(cors, {
 })
 await app.register(cookie)
 app.addContentTypeParser('application/pdf', { parseAs: 'buffer', bodyLimit: config.pdfMaxBytes }, (_req, body, done) => done(null, body))
+app.addContentTypeParser('application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', { parseAs: 'buffer', bodyLimit: 5 * 1024 * 1024 }, (_req, body, done) => done(null, body))
 app.addHook('onSend', async (_request, reply, payload) => {
   reply.header('cache-control', 'no-store')
   return payload
@@ -442,6 +444,61 @@ async function enrolStudent(request: import('fastify').FastifyRequest, reply: im
 
 app.post('/api/courses/:courseId/enroll', enrolStudent)
 app.post('/api/courses/:courseId/enrolments', enrolStudent)
+
+app.post('/api/courses/:courseId/enrollments/import', async(request,reply)=>{
+  const user=await currentUser(request);requireRole(user,'lecturer')
+  const {courseId}=request.params as {courseId:string}
+  const course=await courseByApiId(courseId)
+  if(!course||course.lecturer_id!==user.id)return reply.code(404).send({detail:'Course not found'})
+  const bytes=request.body
+  if(!Buffer.isBuffer(bytes)||bytes.length<4||bytes.length>5*1024*1024||bytes[0]!==0x50||bytes[1]!==0x4b)return reply.code(415).send({detail:'Upload a valid .xlsx Excel workbook up to 5 MB.'})
+  let sheet
+  try{sheet=await readSheet(bytes)}catch{return reply.code(422).send({detail:'Could not read the Excel workbook. Check that it is a valid .xlsx file.'})}
+  if(!sheet.length)return reply.code(422).send({detail:'The workbook has no worksheet data.'})
+  if(sheet.length>501)return reply.code(413).send({detail:'A single upload can contain up to 500 students.'})
+  const headers=new Map<string,number>()
+  sheet[0].forEach((cell,column)=>headers.set(String(cell??'').toLowerCase().replace(/[^a-z0-9]/g,''),column))
+  const usernameColumn=headers.get('username')??headers.get('studentusername')??headers.get('loginusername')
+  const sectionColumn=headers.get('section')??headers.get('studentsection')
+  if(usernameColumn===undefined||sectionColumn===undefined)return reply.code(422).send({detail:'Add header columns named Username and Section to the first worksheet.'})
+  const rows:{row:number;username:string;section:string}[]=[]
+  const errors:{row:number;username:string;message:string}[]=[]
+  const seen=new Set<string>()
+  for(let rowIndex=1;rowIndex<sheet.length;rowIndex++){
+    const row=sheet[rowIndex]
+    const rowNumber=rowIndex+1
+    const username=String(row[usernameColumn]??'').trim()
+    const section=String(row[sectionColumn]??'').trim().toUpperCase().replace(/^SECTION\s*/,'')
+    if(!username&&!section)continue
+    if(!/^[a-zA-Z0-9._-]{1,120}$/.test(username)){errors.push({row:rowNumber,username,message:'Enter a valid student username.'});continue}
+    if(!['A','B','C','D'].includes(section)){errors.push({row:rowNumber,username,message:'Section must be A, B, C, or D.'});continue}
+    const key=username.toLowerCase()
+    if(seen.has(key)){errors.push({row:rowNumber,username,message:'This username appears more than once in the sheet.'});continue}
+    seen.add(key);rows.push({row:rowNumber,username,section})
+  }
+  if(!rows.length)return {enrolled:0,updated:0,unchanged:0,errors}
+  const profiles:{id:string;api_id:number;role:string;username:string}[]=[]
+  for(const row of rows){
+    const escaped=row.username.replace(/[\\%_]/g,(character)=>'\\'+character)
+    const {data:profile,error}=await supabase.from('profiles').select('id,api_id,role,username').ilike('username',escaped).maybeSingle()
+    if(error)throw error
+    if(!profile||profile.role!=='student'){errors.push({row:row.row,username:row.username,message:'Student account not found. Ask the student to create an account first.'});continue}
+    profiles.push({...profile,role:profile.role,username:row.username})
+  }
+  if(!profiles.length)return {enrolled:0,updated:0,unchanged:0,errors}
+  const studentIds=profiles.map((profile)=>profile.id)
+  const {data:existing,error:existingError}=await supabase.from('course_enrolments').select('student_id,section').eq('course_id',course.id).in('student_id',studentIds)
+  if(existingError)throw existingError
+  const oldSections=new Map((existing??[]).map((entry:any)=>[entry.student_id,entry.section]))
+  const sourceRows=new Map(rows.map((row)=>[row.username.toLowerCase(),row]))
+  const enrollments=profiles.map((profile)=>({course_id:course.id,student_id:profile.id,section:sourceRows.get(profile.username.toLowerCase())!.section}))
+  const {error:upsertError}=await supabase.from('course_enrolments').upsert(enrollments,{onConflict:'course_id,student_id'})
+  if(upsertError)throw upsertError
+  const enrolled=enrollments.filter((entry)=>!oldSections.has(entry.student_id)).length
+  const updated=enrollments.filter((entry)=>oldSections.has(entry.student_id)&&oldSections.get(entry.student_id)!==entry.section).length
+  const unchanged=enrollments.length-enrolled-updated
+  return {enrolled,updated,unchanged,errors}
+})
 
 function referenceProjection(row:any){return {id:row.api_id,document_id:row.document_id,number:row.version_number,title:row.title,filename:row.original_filename,pages:row.page_count,size:Number(row.byte_size),status:row.status,folder:row.folder,topics:row.topics??[]}}
 async function sendStoredPdf(storagePath:string,reply:import('fastify').FastifyReply){
