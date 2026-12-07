@@ -21,7 +21,8 @@
     "@supabase/supabase-js": "^2.98.0",
     "dotenv": "^17.2.3",
     "fastify": "^5.8.2",
-    "pdfjs-dist": "^6.5.438"
+    "pdfjs-dist": "^6.5.438",
+    "read-excel-file": "9.3.24"
   },
   "devDependencies": {
     "@types/node": "^24.10.1",

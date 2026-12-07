@@ -92,7 +92,7 @@ function Workspace({
   const [scratchpad, setScratchpad] = useState(initial.scratchpad)
   const [index, setIndex] = useState(0)
   const [panel, setPanel] = useState<'questions' | 'tools'>('questions')
-  const [tool, setTool] = useState(references ? 'references' : 'notes')
+  const [tool, setTool] = useState<'references' | 'calculator' | 'notes' | null>(references ? 'references' : null)
   const [wideReference, setWideReference] = useState(false)
   const [filter, setFilter] = useState('all')
   const [scratchTool, setScratchTool] = useState<'text' | 'draw'>('text')
@@ -222,7 +222,7 @@ function Workspace({
   }
   const response = responses[index] ?? { answer: null, flagged: false }
   const disabled = !remaining || submitting
-  const inputsDisabled = disabled || fullscreenRequired
+  const inputsDisabled = disabled || fullscreenRequired || tabSwitchWarning
   const answered = Object.values(responses).filter(
     (r) => r.answer !== null,
   ).length
@@ -305,7 +305,7 @@ function Workspace({
           <Icon name={references ? 'book' : 'edit'} /> Exam tools
         </button>
       </nav>
-      <div className="workspace-grid" data-wide-reference={wideReference && tool === 'references'}>
+      <div className="workspace-grid" data-wide-reference={wideReference && references}>
         <aside className="question-sidebar" aria-label="Question navigator">
           <details open>
             <summary><Icon name="grid" /> Question navigator</summary>
@@ -399,46 +399,45 @@ function Workspace({
                 Next <Icon name="right" />
               </button>
             </div>
-            <button className="button-quiet submit-trigger" disabled={disabled} onClick={() => reviewDialog.current?.showModal()}>
+            <button className="button-quiet submit-trigger" disabled={inputsDisabled} onClick={() => reviewDialog.current?.showModal()}>
               <Icon name="check" /> Review and submit
             </button>
           </footer>
         </div>
 
         <aside className="workspace-tools" aria-label="Exam tools">
-          <nav className="tool-tabs" aria-label="Exam tools">
-            {references && <button aria-pressed={tool === 'references'} onClick={() => setTool('references')}>
-              <Icon name="book" /> References
-            </button>}
-            {calculator && <button aria-pressed={tool === 'calculator'} onClick={() => setTool('calculator')}>
-              <Icon name="calculator" /> Calculator
-            </button>}
-            <button aria-pressed={tool === 'notes'} onClick={() => setTool('notes')}>
-              <Icon name="edit" /> Scratchpad
-            </button>
-            {tool === 'references' && <button className="reference-width icon-button"
-              aria-label={wideReference ? 'Restore reference panel width' : 'Widen reference panel'}
-              title={wideReference ? 'Restore reference panel width' : 'Widen reference panel'}
-              onClick={() => setWideReference((current) => !current)}>
-              <Icon name={wideReference ? 'shrink' : 'expand'} />
-            </button>}
-          </nav>
+          <details className="workspace-tool-menu">
+            <summary><Icon name="grid" /> Exam tools</summary>
+            <nav className="workspace-tool-menu-popover" aria-label="Exam tools">
+              {references && <button aria-pressed={tool === 'references'} onClick={(event) => {
+                setPanel('tools'); setTool('references'); event.currentTarget.closest('details')?.removeAttribute('open')
+              }}><Icon name="book" /> References</button>}
+              {calculator && <button aria-pressed={tool === 'calculator'} onClick={(event) => {
+                setPanel('tools'); setTool((current) => current === 'calculator' ? (references ? 'references' : null) : 'calculator'); event.currentTarget.closest('details')?.removeAttribute('open')
+              }}><Icon name="calculator" /> Calculator</button>}
+              <button aria-pressed={tool === 'notes' && scratchTool === 'text'} onClick={(event) => {
+                setPanel('tools'); if (tool === 'notes' && scratchTool === 'text') setTool(references ? 'references' : null); else { setScratchTool('text'); setTool('notes') }; event.currentTarget.closest('details')?.removeAttribute('open')
+              }}><Icon name="edit" /> Notes</button>
+              <button aria-pressed={tool === 'notes' && scratchTool === 'draw'} onClick={(event) => {
+                setPanel('tools'); if (tool === 'notes' && scratchTool === 'draw') setTool(references ? 'references' : null); else { setScratchTool('draw'); setTool('notes') }; event.currentTarget.closest('details')?.removeAttribute('open')
+              }}><Icon name="edit" /> Sketch</button>
+              {references && <button className="button-secondary" onClick={() => setWideReference((current) => !current)}>
+                <Icon name={wideReference ? 'shrink' : 'expand'} /> {wideReference ? 'Restore width' : 'Widen references'}
+              </button>}
+            </nav>
+          </details>
           {references && (
-            <div className="tool-content reference-tool" hidden={tool !== 'references'}>
+            <div className="tool-content reference-tool">
               <Resources path={path + '/references'} />
             </div>
           )}
-          {calculator && (
-            <div className="tool-content" hidden={tool !== 'calculator'}>
-              <Calculator />
-            </div>
-          )}
-          <div className="tool-content" hidden={tool !== 'notes'}>
-            <h2>Scratchpad</h2>
-            <nav className="scratch-tabs" aria-label="Scratchpad mode">
-              <button aria-pressed={scratchTool === 'text'} onClick={() => setScratchTool('text')}>Notes</button>
-              <button aria-pressed={scratchTool === 'draw'} onClick={() => setScratchTool('draw')}>Sketch</button>
-            </nav>
+          {!references && <p className="tool-empty">No reference material is assigned to this exam.</p>}
+          {calculator && <section className="tool-popover" aria-label="Calculator" hidden={tool !== 'calculator'}>
+            <header><span>Calculator</span><button className="button-quiet icon-button" aria-label="Close calculator" onClick={() => setTool(references ? 'references' : null)}>×</button></header>
+            <Calculator />
+          </section>}
+          <section className="tool-popover" aria-label={scratchTool === 'draw' ? 'Sketchpad' : 'Notes'} hidden={tool !== 'notes'}>
+            <header><h2>{scratchTool === 'draw' ? 'Sketchpad' : 'Scratchpad'}</h2><button className="button-quiet icon-button" aria-label="Close tool" onClick={() => setTool(references ? 'references' : null)}>×</button></header>
             <div hidden={scratchTool !== 'text'}>
               <label>
                 Exam notes
@@ -455,7 +454,7 @@ function Workspace({
               <p className="muted scratch-hint">Notes save automatically and are available across questions.</p>
             </div>
             <div hidden={scratchTool !== 'draw'}><Sketchpad disabled={inputsDisabled} /></div>
-          </div>
+          </section>
         </aside>
       </div>
       <footer className="workspace-progress">
@@ -471,7 +470,7 @@ function Workspace({
             <div className="review-actions">
               <button className="button-secondary" disabled={submitting}
                 onClick={() => reviewDialog.current?.close()}>Back to questions</button>
-              <button disabled={disabled} onClick={() => void run(async () => {
+              <button disabled={inputsDisabled} onClick={() => void run(async () => {
                 submissionStarted.current = true
                 leftExamTab.current = false
                 setSubmitting(true)

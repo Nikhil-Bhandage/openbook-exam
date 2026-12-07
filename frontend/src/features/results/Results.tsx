@@ -249,7 +249,11 @@ export function LecturerResults({
                 <p role="status">Completed students and their tab-switch counts:</p>
                 <ul>
                   {activity.data.students.map((student) => (
-                    <li key={student.student}><strong>{student.student}</strong>: {student.tab_switches} tab switch{student.tab_switches === 1 ? '' : 'es'} · {student.fullscreen_exits} fullscreen exit{student.fullscreen_exits === 1 ? '' : 's'}</li>
+                    <li key={student.student}>
+                      <strong>{student.student}</strong>:
+                      {' '}<span className="activity-count"><strong>{student.tab_switches}</strong> tab switch{student.tab_switches === 1 ? '' : 'es'}</span>
+                      {' '}<span className="activity-count"><strong>{student.fullscreen_exits}</strong> fullscreen exit{student.fullscreen_exits === 1 ? '' : 's'}</span>
+                    </li>
                   ))}
                 </ul>
               </>

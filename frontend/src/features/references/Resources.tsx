@@ -55,106 +55,111 @@ export function Resources({ path }: { path: string }) {
   if (!data.length) return <p>No references selected.</p>
   return (
     <div className="reference-panel">
-      <label className="reference-select">
-        <span><Icon name="file" /> Reference document</span>
-        <select value={selected?.id} onChange={(event) => jump(Number(event.target.value), 1)}>
-          {data.map((d) => (
-            <option key={d.id} value={d.id}>{d.title} · v{d.number}{d.status === 'view-only' ? ' · View only' : ''}</option>
-          ))}
-        </select>
-      </label>
-      <form
-        className="reference-toolbar reference-search"
-        onSubmit={(e) => {
-          e.preventDefault()
-          submit(query.trim())
-          paginate(0)
-        }}
-      >
-        <label>
-          <span className="sr-only">Search all permitted PDFs</span>
-          <input
-            type="search"
-            maxLength={160}
-            placeholder="Search all permitted PDFs"
-            value={query}
-            onChange={(e) => setQuery(e.target.value)}
-          />
-        </label>
-        <button className="button-secondary icon-button" aria-label="Search references" title="Search references"><Icon name="search" /></button>
-      </form>
-      {search === '' && <p>Enter a keyword.</p>}
-      {search && (
-        <Hits
-          path={
-            path +
-            '/search?' +
-            new URLSearchParams({ q: search, offset: String(offset) })
-          }
-          jump={jump}
-          clear={() => {
-            submit(undefined)
-            setQuery('')
-          }}
-          offset={offset}
-          paginate={paginate}
-        />
-      )}
-      <details className="reference-bookmarks">
-        <summary><Icon name="bookmark" /> Bookmarks and pinned pages {marks.data?.length ? <span>{marks.data.length}</span> : null}</summary>
-        {marks.data && !marks.data.length && <p className="muted">No saved pages.</p>}
-        {!marks.data && !marks.error && <p role="status">Loading saved pages…</p>}
-        {data.map((d) => {
-          const saved = marks.data?.filter((m) => m.version_id === d.id)
-            .sort((a, b) => Number(b.pinned) - Number(a.pinned) || a.page - b.page) ?? []
-          if (!saved.length) return null
-          return (
-            <div key={d.id}>
-              <h4>{d.title}</h4>
-              <ul>
-                {saved.map((m) => (
-                  <li key={m.page}>
-                    <button className="button-quiet" onClick={() => jump(d.id, m.page)}>
-                      {m.name || 'Page ' + m.page}
-                      {m.pinned ? ' · pinned' : ''}
-                    </button>
-                    <button
-                      className="button-secondary"
-                      disabled={markBusy}
-                      onClick={() =>
-                        void markAction(async () => {
-                          await api(
-                            path + '/marks/' + d.id + '/' + m.page,
-                            'PUT',
-                            { name: m.name, pinned: !m.pinned },
-                          )
-                          reloadMarks((n) => n + 1)
-                        })
-                      }
-                    >
-                      {m.pinned ? 'Unpin' : 'Pin'}
-                    </button>
-                    <button
-                      className="button-quiet"
-                      disabled={markBusy}
-                      onClick={() =>
-                        void markAction(async () => {
-                          await api(
-                            path + '/marks/' + d.id + '/' + m.page,
-                            'DELETE',
-                          )
-                          reloadMarks((n) => n + 1)
-                        })
-                      }
-                    >
-                      Remove
-                    </button>
-                  </li>
-                ))}
-              </ul>
-            </div>
-          )
-        })}
+      <details className="reference-controls">
+        <summary><Icon name="book" /> Reference toolbar <span>Choose PDF · Search · Bookmarks</span></summary>
+        <div className="reference-controls-content">
+          <label className="reference-select">
+            <span><Icon name="file" /> Reference document</span>
+            <select value={selected?.id} onChange={(event) => jump(Number(event.target.value), 1)}>
+              {data.map((d) => (
+                <option key={d.id} value={d.id}>{d.title} · v{d.number}{d.status === 'view-only' ? ' · View only' : ''}</option>
+              ))}
+            </select>
+          </label>
+          <form
+            className="reference-toolbar reference-search"
+            onSubmit={(e) => {
+              e.preventDefault()
+              submit(query.trim())
+              paginate(0)
+            }}
+          >
+            <label>
+              <span className="sr-only">Search all permitted PDFs</span>
+              <input
+                type="search"
+                maxLength={160}
+                placeholder="Search all permitted PDFs"
+                value={query}
+                onChange={(e) => setQuery(e.target.value)}
+              />
+            </label>
+            <button className="button-secondary icon-button" aria-label="Search references" title="Search references"><Icon name="search" /></button>
+          </form>
+          {search === '' && <p>Enter a keyword.</p>}
+          {search && (
+            <Hits
+              path={
+                path +
+                '/search?' +
+                new URLSearchParams({ q: search, offset: String(offset) })
+              }
+              jump={jump}
+              clear={() => {
+                submit(undefined)
+                setQuery('')
+              }}
+              offset={offset}
+              paginate={paginate}
+            />
+          )}
+          <details className="reference-bookmarks">
+            <summary><Icon name="bookmark" /> Bookmarks and pinned pages {marks.data?.length ? <span>{marks.data.length}</span> : null}</summary>
+            {marks.data && !marks.data.length && <p className="muted">No saved pages.</p>}
+            {!marks.data && !marks.error && <p role="status">Loading saved pages…</p>}
+            {data.map((d) => {
+              const saved = marks.data?.filter((m) => m.version_id === d.id)
+                .sort((a, b) => Number(b.pinned) - Number(a.pinned) || a.page - b.page) ?? []
+              if (!saved.length) return null
+              return (
+                <div key={d.id}>
+                  <h4>{d.title}</h4>
+                  <ul>
+                    {saved.map((m) => (
+                      <li key={m.page}>
+                        <button className="button-quiet" onClick={() => jump(d.id, m.page)}>
+                          {m.name || 'Page ' + m.page}
+                          {m.pinned ? ' · pinned' : ''}
+                        </button>
+                        <button
+                          className="button-secondary"
+                          disabled={markBusy}
+                          onClick={() =>
+                            void markAction(async () => {
+                              await api(
+                                path + '/marks/' + d.id + '/' + m.page,
+                                'PUT',
+                                { name: m.name, pinned: !m.pinned },
+                              )
+                              reloadMarks((n) => n + 1)
+                            })
+                          }
+                        >
+                          {m.pinned ? 'Unpin' : 'Pin'}
+                        </button>
+                        <button
+                          className="button-quiet"
+                          disabled={markBusy}
+                          onClick={() =>
+                            void markAction(async () => {
+                              await api(
+                                path + '/marks/' + d.id + '/' + m.page,
+                                'DELETE',
+                              )
+                              reloadMarks((n) => n + 1)
+                            })
+                          }
+                        >
+                          Remove
+                        </button>
+                      </li>
+                    ))}
+                  </ul>
+                </div>
+              )
+            })}
+          </details>
+        </div>
       </details>
       {(marks.error || markError) && (
         <div>
